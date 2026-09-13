@@ -1,5 +1,6 @@
 import streamlit as st
 import streamlit.components.v1 as components
+import difflib
 import json
 import os
 import urllib.parse
@@ -577,16 +578,21 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
 
 
 def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
+    """AI가 반환한 제목을 실제 조회된 장소와 매칭한다.
+
+    정확히 일치하지 않으면, 존재하지 않는 좌표로 안내하는 것을 막기 위해
+    전체 문자열 유사도가 충분히 높은 경우에만(오탈자 수준) 보정하고,
+    그렇지 않으면 좌표 없이("기타") 표시해 잘못된 위치로 연결되지 않게 한다.
+    """
     by_title = {p["title"]: p for p in places}
     result = []
     for item in ai_items:
         title = item.get("title", "")
         row = by_title.get(title)
         if row is None:
-            for t, p in by_title.items():
-                if title[:min(6, len(title))] in t:
-                    row = p
-                    break
+            close = difflib.get_close_matches(title, by_title.keys(), n=1, cutoff=0.8)
+            if close:
+                row = by_title[close[0]]
         if row is not None:
             result.append({
                 "cat": row.get("content_type_name", "기타"), "title": row["title"],
