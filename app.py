@@ -67,9 +67,11 @@ hr { border-color: #FFD6E7 !important; border-width: 1.5px !important; }
 [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { color: #C06080 !important; }
 .stAlert { border-radius: 12px !important; }
 iframe[src*="streamlit_geolocation"] {
-    border-radius: 10px !important;
-    background: linear-gradient(135deg, #FFE0EC 0%, #EEDCF9 100%) !important;
-    box-shadow: 0 3px 10px rgba(255,100,150,0.28) !important;
+    width: 46px !important;
+    height: 46px !important;
+    border-radius: 50% !important;
+    background: linear-gradient(135deg, #FF8FAB 0%, #C084D4 100%) !important;
+    box-shadow: 0 3px 10px rgba(255,100,150,0.35) !important;
 }
 </style>""", unsafe_allow_html=True)
 
@@ -882,7 +884,7 @@ st.markdown("""
   </div>
   <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
               border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
-    🏛️ 한국관광공사 공식 데이터 실시간 연동 · 파일 캐시 없이 매 조회마다 OpenAPI 직접 호출
+    🏛️ 한국관광공사 공식 데이터 실시간 연동
   </div>
 </div>""", unsafe_allow_html=True)
 
