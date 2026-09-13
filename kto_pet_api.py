@@ -6,7 +6,7 @@
 import os
 import requests
 
-BASE_URL = "http://apis.data.go.kr/B551011/KorPetTourService2"
+BASE_URL = "https://apis.data.go.kr/B551011/KorPetTourService2"
 MOBILE_APP = "DengDengMap"
 
 CONTENT_TYPES = {
@@ -20,7 +20,7 @@ class KtoApiError(Exception):
     pass
 
 
-def _get(operation: str, params: dict, service_key: str, timeout: int = 10) -> dict:
+def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> dict:
     if not service_key:
         raise KtoApiError("한국관광공사 OpenAPI 인증키(DATA_API_KEY)가 설정되지 않았습니다.")
     req_params = {
