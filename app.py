@@ -698,7 +698,7 @@ with st.sidebar:
             with _col_icon:
                 _loc = streamlit_geolocation()
             with _col_text:
-                st.caption("🐾 아래 버튼을 눌러\n위치 권한을 허용해 주세요")
+                st.caption("🐾 왼쪽 버튼을 눌러\n위치 권한을 허용해 주세요")
         _nearby_radius = st.slider("반경(m)", 500, 5000, 2000, step=500)
         if _loc and _loc.get("latitude") is not None:
             _new_coords = (_loc["latitude"], _loc["longitude"])
