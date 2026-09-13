@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 import requests
 from dotenv import load_dotenv
+from streamlit_geolocation import streamlit_geolocation
 
 import kto_pet_api as api
 import pet_places as pp
@@ -622,7 +623,8 @@ def build_filter_map_picks(places: list[dict], limit: int = 4) -> list[dict]:
 
 # ── 세션 상태 초기화 ───────────────────────────────────────────────
 for _k, _v in [("course_cards", []), ("course_ai_text", ""),
-               ("course_map_places", []), ("course_name", ""), ("course_is_ai", False)]:
+               ("course_map_places", []), ("course_name", ""), ("course_is_ai", False),
+               ("nearby_active", False), ("nearby_x", None), ("nearby_y", None)]:
     if _k not in st.session_state:
         st.session_state[_k] = _v
 
@@ -680,6 +682,22 @@ with st.sidebar:
     all_cats = COURSE_ORDER
     sel_cats = st.multiselect("카테고리", all_cats, key="sel_cats")
 
+    with st.expander("📍 내 위치 주변에서 찾기", expanded=st.session_state.nearby_active):
+        st.caption("버튼을 누르고 브라우저 위치 권한을 허용해 주세요.")
+        _loc = streamlit_geolocation()
+        _nearby_radius = st.slider("반경(m)", 500, 5000, 2000, step=500)
+        if _loc and _loc.get("latitude") is not None:
+            st.session_state.nearby_active = True
+            st.session_state.nearby_x = _loc["longitude"]
+            st.session_state.nearby_y = _loc["latitude"]
+            st.session_state.nearby_radius = _nearby_radius
+        if st.session_state.nearby_active:
+            st.caption(f"📍 현재 위치 기준 반경 {st.session_state.get('nearby_radius', 2000)}m 내 검색 중")
+            if st.button("❌ 내 위치 검색 해제", use_container_width=True):
+                st.session_state.nearby_active = False
+                st.session_state.nearby_x = None
+                st.session_state.nearby_y = None
+
     def _reset_filters():
         st.session_state["sel_cats"] = []
         st.session_state.course_cards      = []
@@ -687,6 +705,9 @@ with st.sidebar:
         st.session_state.course_map_places = []
         st.session_state.course_name       = ""
         st.session_state.course_is_ai      = False
+        st.session_state.nearby_active     = False
+        st.session_state.nearby_x          = None
+        st.session_state.nearby_y          = None
     st.button("🔄 필터 초기화", on_click=_reset_filters, use_container_width=True, type="secondary")
 
     st.divider()
@@ -747,9 +768,17 @@ content_type_ids = tuple(
 ) if sel_cats else tuple()
 content_type_ids = tuple(c for c in content_type_ids if c)
 
+nearby_mode = st.session_state.nearby_active and st.session_state.nearby_x is not None
+
 try:
     with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
-        raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
+        if nearby_mode:
+            raw_places = pp.fetch_nearby(
+                DATA_API_KEY, st.session_state.nearby_x, st.session_state.nearby_y,
+                st.session_state.get("nearby_radius", 2000), content_type_ids,
+            )
+        else:
+            raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
     st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
@@ -761,7 +790,7 @@ for p in places:
     prov_full = _region_name_by_code.get(p.get("lDongRegnCd"), "정보없음")
     p["province"] = PROV_SHORTEN.get(prov_full, prov_full)
     p["gu_name"]  = "정보없음"
-    _rcode = sel_region_code
+    _rcode = p.get("lDongRegnCd") if nearby_mode else sel_region_code
     if _rcode and p.get("lDongSignguCd"):
         if _rcode not in _signgu_cache:
             try:
@@ -842,7 +871,7 @@ st.markdown("""
 
 with st.expander("❓ 처음이신가요? 이용 방법 보기"):
     st.markdown("""
-1. **왼쪽 사이드바**에서 우리 강아지 크기와 가고 싶은 **지역·카테고리**를 선택하세요 (또는 "📍 내 주변에서 찾기"로 장소명 검색)
+1. **왼쪽 사이드바**에서 우리 강아지 크기와 가고 싶은 **지역·카테고리**를 선택하세요 (또는 "📍 내 위치 주변에서 찾기"로 현재 위치 기준 검색)
 2. 지도와 카드에서 장소별 **동반형태 배지**(전구역 동반가능 / 일부구역 동반가능 등)로 정확한 조건을 확인하세요
 3. **"✨ 코스 추천"** 버튼을 누르면 오늘 날씨를 반영한 하루 코스를 바로 받아볼 수 있어요
 """)
@@ -851,9 +880,14 @@ with st.expander("❓ 처음이신가요? 이용 방법 보기"):
 _provinces_shown = {p["province"] for p in df}
 _cats_shown = {p["content_type_name"] for p in df}
 c1, c2, c3 = st.columns(3)
-c1.metric("🗺️ 검색된 장소", f"{len(df)}곳")
-c2.metric("📍 시도",        f"{len(_provinces_shown)}개")
-c3.metric("🏷️ 카테고리",    f"{len(_cats_shown)}개")
+if nearby_mode:
+    c1.metric("🗺️ 검색된 장소", f"{len(df)}곳")
+    c2.metric("📍 검색 방식", "내 위치 주변")
+    c3.metric("📏 반경", f"{st.session_state.get('nearby_radius', 2000)}m")
+else:
+    c1.metric("🗺️ 검색된 장소", f"{len(df)}곳")
+    c2.metric("📍 시도",        f"{len(_provinces_shown)}개")
+    c3.metric("🏷️ 카테고리",    f"{len(_cats_shown)}개")
 
 # ── 결과 없음 안내 ─────────────────────────────────────────────────
 if len(df) == 0:

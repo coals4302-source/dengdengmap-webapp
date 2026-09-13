@@ -131,6 +131,44 @@ def fetch_places(service_key: str, regn_cd: str | None, signgu_cd: str | None,
     return places[:max_rows]
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
+                  content_type_ids: tuple[int, ...], max_rows: int = 150) -> list[dict]:
+    """브라우저 GPS 좌표 기준 반경 내 반려동물 동반여행 장소를 실시간으로 조회한다 (locationBasedList2)."""
+    types = content_type_ids or tuple(CONTENT_TYPES.keys())
+    places, seen = [], set()
+    for ctid in types:
+        try:
+            items, _total = api.location_based_list(
+                service_key, map_x=map_x, map_y=map_y, radius=radius,
+                content_type_id=ctid, num_of_rows=min(max_rows, 100),
+            )
+        except api.KtoApiError:
+            continue
+        for it in items:
+            cid = it.get("contentid")
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            base_cat = CONTENT_TYPES.get(int(it.get("contenttypeid", ctid)), "기타")
+            places.append({
+                "contentid": cid,
+                "contenttypeid": int(it.get("contenttypeid", ctid)),
+                "title": it.get("title", ""),
+                "content_type_name": reclassify_category(it.get("title", ""), base_cat),
+                "addr1": it.get("addr1") or "정보없음",
+                "mapx": float(it["mapx"]) if it.get("mapx") else None,
+                "mapy": float(it["mapy"]) if it.get("mapy") else None,
+                "lDongRegnCd": it.get("lDongRegnCd"),
+                "lDongSignguCd": it.get("lDongSignguCd"),
+                "dist": float(it["dist"]) if it.get("dist") else None,
+            })
+        if len(places) >= max_rows:
+            break
+    places.sort(key=lambda p: p.get("dist") if p.get("dist") is not None else 1e18)
+    return places[:max_rows]
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_pet_detail(service_key: str, content_id: str) -> dict | None:
     try:
