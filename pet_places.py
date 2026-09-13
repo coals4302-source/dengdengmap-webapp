@@ -1,0 +1,198 @@
+"""댕댕맵 데이터 계층 — 한국관광공사 반려동물 동반여행 OpenAPI를 실시간으로 호출한다.
+
+설계 원칙(파일 데이터 미인정 규정 대응):
+1) 목록은 지역(시도/시군구)·카테고리로 좁힌 뒤 areaBasedList2를 그때그때 호출한다.
+2) 반려동물 동반 조건(acmpyPsblCpam 등)은 화면에 실제로 표시되는 장소에 한해
+   detailPetTour2/detailCommon2를 그 자리에서 호출한다. (전국 사전 캐시 없음)
+3) st.cache_data는 TTL을 두어 같은 장소를 반복 호출하지 않도록 최적화할 뿐,
+   데이터의 원천은 항상 OpenAPI 실시간 응답이다.
+"""
+import re
+from concurrent.futures import ThreadPoolExecutor
+import streamlit as st
+import kto_pet_api as api
+
+CONTENT_TYPES = api.CONTENT_TYPES  # {12:'관광지', 14:'문화시설', ...}
+
+CAT_COLORS = {
+    "관광지": "#3B82F6", "문화시설": "#8B5CF6", "행사공연축제": "#DB2777",
+    "음식점": "#F97316", "숙박": "#10B981", "레포츠": "#EF4444",
+    "쇼핑": "#EC4899", "애견카페": "#E879A0", "카페": "#F59E0B",
+}
+COURSE_ORDER = ["관광지", "애견카페", "카페", "음식점", "문화시설", "레포츠", "숙박", "쇼핑", "행사공연축제"]
+
+SIZE_LABELS = ["전견종", "소형견", "소형/중형견", "중형견이하", "정보없음"]
+SIZE_COMPAT = {
+    "전체 (필터 없음)":   ["전견종", "소형견", "소형/중형견", "중형견이하", "정보없음"],
+    "소형견 (10kg 미만)": ["전견종", "소형견", "소형/중형견", "중형견이하", "정보없음"],
+    "중형견 (25kg 미만)": ["전견종", "소형/중형견", "중형견이하", "정보없음"],
+    "대형견":            ["전견종", "정보없음"],
+}
+SIZE_COLORS = {
+    "전견종": "#059669", "소형견": "#0284C7", "소형/중형견": "#7C3AED",
+    "중형견이하": "#B45309", "정보없음": "#9CA3AF",
+}
+
+_DOG_CAFE_PAT = re.compile(
+    r'애견.*카페|카페.*애견|도그.*카페|카페.*도그|펫.*카페|카페.*펫'
+    r'|강아지.*카페|카페.*강아지|퍼피.*카페|반려.*카페', re.IGNORECASE)
+_CAFE_PAT = re.compile(r'카페|cafe', re.IGNORECASE)
+
+_INTRO_FIELD_MAP = {
+    12: {"usetime": "usetime", "restdate": "restdate", "parking": "parking"},
+    14: {"usetime": "usetimeculture", "restdate": "restdateculture", "parking": "parkingculture"},
+    15: {"usetime": "playtime", "restdate": None, "parking": None},
+    28: {"usetime": "usetimeleports", "restdate": "restdateleports", "parking": "parkingleports"},
+    32: {"usetime": "checkintime", "restdate": None, "parking": "parkinglodging"},
+    38: {"usetime": "opentime", "restdate": "restdateshopping", "parking": "parkingshopping"},
+    39: {"usetime": "opentimefood", "restdate": "restdatefood", "parking": "parkingfood"},
+}
+
+
+def classify_dog_size(acmpy_psbl_cpam: str) -> str:
+    """acmpyPsblCpam(동반가능동물) 자유서술 텍스트를 견종 크기 구간으로 정규화.
+
+    KTO OpenAPI는 이 항목을 코드가 아닌 자유 텍스트로 제공하므로,
+    '모호한 반려동물 출입 조건' 문제(지정과제 6) 해결을 위해 댕댕맵이
+    직접 정규화한다.
+    """
+    t = (acmpy_psbl_cpam or "").replace(" ", "")
+    if not t:
+        return "정보없음"
+    if any(k in t for k in ["전견종", "모든견종", "견종무관", "제한없음", "전종"]):
+        return "전견종"
+    has_small = "소형" in t
+    has_mid = "중형" in t
+    has_large = "대형" in t
+    if has_large and not ("불가" in t and t.index("대형") < t.index("불가")):
+        return "전견종"
+    if has_small and has_mid:
+        return "소형/중형견"
+    if has_mid:
+        return "중형견이하"
+    if has_small:
+        return "소형견"
+    return "정보없음"
+
+
+def reclassify_category(title: str, content_type_name: str) -> str:
+    if _DOG_CAFE_PAT.search(title or ""):
+        return "애견카페"
+    if _CAFE_PAT.search(title or "") and content_type_name in ("음식점", "관광지"):
+        return "카페"
+    return content_type_name
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_regions(service_key: str) -> list[dict]:
+    """시도 목록 (법정동 코드) — 하루 1회 정도만 갱신되면 충분."""
+    return api.ldong_codes(service_key)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_signgu(service_key: str, regn_cd: str) -> list[dict]:
+    """특정 시도의 시군구 목록."""
+    return api.ldong_codes(service_key, l_dong_regn_cd=regn_cd)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_places(service_key: str, regn_cd: str | None, signgu_cd: str | None,
+                  content_type_ids: tuple[int, ...], max_rows: int = 150) -> list[dict]:
+    """지역·카테고리로 좁힌 반려동물 동반여행 장소 목록을 실시간으로 조회한다."""
+    types = content_type_ids or tuple(CONTENT_TYPES.keys())
+    places, seen = [], set()
+    for ctid in types:
+        try:
+            items, _total = api.area_based_list(
+                service_key, l_dong_regn_cd=regn_cd, l_dong_signgu_cd=signgu_cd,
+                content_type_id=ctid, num_of_rows=min(max_rows, 100),
+            )
+        except api.KtoApiError:
+            continue
+        for it in items:
+            cid = it.get("contentid")
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            base_cat = CONTENT_TYPES.get(int(it.get("contenttypeid", ctid)), "기타")
+            places.append({
+                "contentid": cid,
+                "contenttypeid": int(it.get("contenttypeid", ctid)),
+                "title": it.get("title", ""),
+                "content_type_name": reclassify_category(it.get("title", ""), base_cat),
+                "addr1": it.get("addr1") or "정보없음",
+                "mapx": float(it["mapx"]) if it.get("mapx") else None,
+                "mapy": float(it["mapy"]) if it.get("mapy") else None,
+                "lDongRegnCd": it.get("lDongRegnCd"),
+                "lDongSignguCd": it.get("lDongSignguCd"),
+            })
+        if len(places) >= max_rows:
+            break
+    return places[:max_rows]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_pet_detail(service_key: str, content_id: str) -> dict | None:
+    try:
+        return api.detail_pet_tour(service_key, content_id)
+    except api.KtoApiError:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_common_detail(service_key: str, content_id: str) -> dict | None:
+    try:
+        return api.detail_common(service_key, content_id)
+    except api.KtoApiError:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_intro_detail(service_key: str, content_id: str, content_type_id: int) -> dict | None:
+    try:
+        return api.detail_intro(service_key, content_id, content_type_id)
+    except api.KtoApiError:
+        return None
+
+
+def _enrich_one(service_key: str, p: dict) -> dict:
+    cid = p["contentid"]
+    pet = _cached_pet_detail(service_key, cid) or {}
+    common = _cached_common_detail(service_key, cid) or {}
+    intro = _cached_intro_detail(service_key, cid, p["contenttypeid"]) or {}
+    fmap = _INTRO_FIELD_MAP.get(p["contenttypeid"], {})
+    opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
+
+    acmpy_psbl_cpam = pet.get("acmpyPsblCpam", "")
+    return {
+        **p,
+        "dog_size_category": classify_dog_size(acmpy_psbl_cpam),
+        "acmpyTypeCd": pet.get("acmpyTypeCd") or "정보없음",
+        "acmpyPsblCpam": acmpy_psbl_cpam or "정보없음",
+        "acmpyNeedMtr": pet.get("acmpyNeedMtr") or "정보없음",
+        "etcAcmpyInfo": pet.get("etcAcmpyInfo") or "정보없음",
+        "tel": common.get("tel") or "정보없음",
+        "homepage": _strip_homepage_html(common.get("homepage")),
+        "overview": common.get("overview") or "",
+        "opertime": opertime,
+    }
+
+
+def enrich_with_details(service_key: str, places: list[dict], max_workers: int = 16) -> list[dict]:
+    """화면에 실제로 보여줄 장소들에 한해 반려동물 동반조건·연락처를 실시간 조회한다.
+
+    항목당 3건(반려동물/공통/소개)의 OpenAPI 호출이 필요해 순차 처리 시 느리므로
+    스레드풀로 병렬 호출한다 (Streamlit st.cache_data는 각 contentid 단위로
+    캐시되므로, 동일 장소를 반복 조회할 때는 이후 호출이 즉시 반환된다).
+    """
+    if not places:
+        return []
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        return list(ex.map(lambda p: _enrich_one(service_key, p), places))
+
+
+def _strip_homepage_html(raw: str | None) -> str:
+    if not raw:
+        return "정보없음"
+    m = re.search(r'href="([^"]+)"', raw)
+    return m.group(1) if m else raw

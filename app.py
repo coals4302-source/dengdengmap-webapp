@@ -1,14 +1,15 @@
 import streamlit as st
 import streamlit.components.v1 as components
-import pandas as pd
 import json
 import os
-import re
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timedelta
 import requests
 from dotenv import load_dotenv
+
+import kto_pet_api as api
+import pet_places as pp
 
 BASE_DIR = Path(__file__).parent
 load_dotenv(BASE_DIR / ".env", override=True)
@@ -19,11 +20,11 @@ def _get_secret(key: str, default: str = "") -> str:
     except Exception:
         return os.environ.get(key, default)
 
-KAKAO_JS_KEY    = _get_secret("KAKAO_JS_KEY")
-KMA_API_KEY     = _get_secret("KMA_API_KEY")
-ENNOEIA_KEY     = _get_secret("ENNOEIA_API_KEY")
-ENNOEIA_PROJECT = "KNTO-PROMPTON-2026-121"
-ENNOEIA_HASH    = "da9313cd70180ac3cfc1b38f54973cc0d40628fee3a572e2eb6d9cf5a3e6a6dc"
+KAKAO_JS_KEY      = _get_secret("KAKAO_JS_KEY")
+KMA_API_KEY       = _get_secret("KMA_API_KEY")
+DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
+OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
+OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
 
 st.set_page_config(page_title="🐾 댕댕맵", page_icon="🐾", layout="wide")
 
@@ -66,33 +67,34 @@ hr { border-color: #FFD6E7 !important; border-width: 1.5px !important; }
 </style>""", unsafe_allow_html=True)
 
 # ── 상수 ────────────────────────────────────────────────────────────
-SIZE_COMPAT = {
-    "전체 (필터 없음)":    ["전견종", "소형견", "소형/중형견", "중형견이하", "안내견전용", "정보없음"],
-    "소형견 (10kg 미만)":  ["전견종", "소형견", "소형/중형견", "중형견이하", "정보없음"],
-    "중형견 (25kg 미만)":  ["전견종", "소형/중형견", "중형견이하", "정보없음"],
-    "대형견":             ["전견종", "정보없음"],
-}
+SIZE_COMPAT   = pp.SIZE_COMPAT
+SIZE_COLORS   = pp.SIZE_COLORS
+CAT_COLORS    = pp.CAT_COLORS
+COURSE_ORDER  = pp.COURSE_ORDER
+CONTENT_TYPES = pp.CONTENT_TYPES
 SIZE_ICONS = {
     "전체 (필터 없음)":   "🐾 전체",
     "소형견 (10kg 미만)": "🐩 소형",
     "중형견 (25kg 미만)": "🐕 중형",
     "대형견":            "🦮 대형",
 }
-COURSE_ORDER = ["관광지", "애견카페", "카페", "음식점", "문화시설", "레포츠", "숙박", "쇼핑", "기타"]
 CARD_STYLES  = [
     {"bg": "#FFF0F5", "border": "#FFB7C5", "num": "①"},
     {"bg": "#F0FFF8", "border": "#A8D5BA", "num": "②"},
     {"bg": "#F5F0FF", "border": "#C7CEEA", "num": "③"},
     {"bg": "#FFF8F0", "border": "#FFDAC1", "num": "④"},
 ]
-CAT_COLORS = {
-    "관광지": "#3B82F6", "문화시설": "#8B5CF6", "음식점": "#F97316",
-    "숙박": "#10B981", "레포츠": "#EF4444", "쇼핑": "#EC4899",
-    "애견카페": "#E879A0", "카페": "#F59E0B", "기타": "#6B7280",
-}
-SIZE_COLORS = {
-    "전견종": "#059669", "소형견": "#0284C7", "소형/중형견": "#7C3AED",
-    "중형견이하": "#B45309", "정보없음": "#9CA3AF", "안내견전용": "#6B7280", "입장불가": "#DC2626",
+
+# 법정동 시도명(전체) → 기상청 조회용 축약형 (REGION_GRID 키와 일치)
+PROV_SHORTEN = {
+    "서울특별시": "서울", "부산광역시": "부산", "대구광역시": "대구",
+    "인천광역시": "인천", "광주광역시": "광주", "대전광역시": "대전",
+    "울산광역시": "울산", "세종특별자치시": "세종", "경기도": "경기",
+    "강원특별자치도": "강원", "강원도": "강원",
+    "충청북도": "충북", "충청남도": "충남",
+    "전북특별자치도": "전북", "전라북도": "전북",
+    "전라남도": "전남", "경상북도": "경북",
+    "경상남도": "경남", "제주특별자치도": "제주",
 }
 
 # ── 기상청 격자 좌표 (시도 대표점) ────────────────────────────────────
@@ -161,50 +163,6 @@ def get_walk_suitability(weather: dict) -> tuple[str, str]:
         return "⚠️ 더위 주의", "#F97316"
     return "✅ 산책하기 좋아요", "#10B981"
 
-# ── 데이터 로드 ────────────────────────────────────────────────────
-@st.cache_data(show_spinner=False)
-def load_data() -> pd.DataFrame:
-    df = pd.read_csv(BASE_DIR / "data" / "pet_tour_preprocessed.csv")
-    df = df.dropna(subset=["mapx", "mapy"])
-    str_cols = df.select_dtypes("object").columns
-    df[str_cols] = df[str_cols].fillna("정보없음")
-    df["tel"] = df["tel"].replace("nan", "정보없음")
-    # 카페 서브 분류: 제목 기반으로 애견카페 / 카페 재분류
-    _dog_cafe_pat = re.compile(
-        r'애견.*카페|카페.*애견|도그.*카페|카페.*도그|펫.*카페|카페.*펫'
-        r'|강아지.*카페|카페.*강아지|퍼피.*카페|반려.*카페',
-        re.IGNORECASE,
-    )
-    _cafe_pat = re.compile(r'카페|cafe', re.IGNORECASE)
-    def _reclassify_cafe(row):
-        t = str(row["title"])
-        if _dog_cafe_pat.search(t):
-            return "애견카페"
-        if _cafe_pat.search(t):
-            return "카페"
-        return row["content_type_name"]
-    cafe_rows = df["title"].str.contains(r'카페|cafe', case=False, na=False, regex=True)
-    df.loc[cafe_rows, "content_type_name"] = df[cafe_rows].apply(_reclassify_cafe, axis=1)
-
-    if "province" not in df.columns:
-        prov_map = {
-            "서울특별시": "서울", "부산광역시": "부산", "대구광역시": "대구",
-            "인천광역시": "인천", "광주광역시": "광주", "대전광역시": "대전",
-            "울산광역시": "울산", "세종특별자치시": "세종", "경기도": "경기",
-            "강원특별자치도": "강원", "강원도": "강원",
-            "충청북도": "충북", "충청남도": "충남",
-            "전북특별자치도": "전북", "전라북도": "전북",
-            "전라남도": "전남", "경상북도": "경북",
-            "경상남도": "경남", "제주특별자치도": "제주",
-        }
-        def _prov(addr):
-            if pd.isna(addr): return "정보없음"
-            for full, short in prov_map.items():
-                if full in str(addr): return short
-            return "정보없음"
-        df["province"] = df["addr1"].apply(_prov)
-    return df
-
 # ── 카카오맵 HTML (클러스터링 + 범례 + 코스 마커 + 운영시간/홈페이지) ──
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_kakao_sdk_script(key: str) -> str:
@@ -251,9 +209,9 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
     else:
         legend_items = [
             ("시도별 그룹 마커", "linear-gradient(135deg,#FFD6E7,#E9D5FF)", "12px"),
-            ("500곳 미만", "#FFD6E7", "10px"),
-            ("500-1,500곳", "#E9D5FF", "12px"),
-            ("1,500곳 이상", "#C084D4", "14px"),
+            ("소규모", "#FFD6E7", "10px"),
+            ("중규모", "#E9D5FF", "12px"),
+            ("대규모", "#C084D4", "14px"),
         ]
         legend_html = "".join(
             f'<span style="display:inline-flex;align-items:center;margin:2px 10px 2px 0;font-size:11px;color:#7B4F8A;font-weight:700">'
@@ -532,59 +490,44 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
 </body></html>"""
 
 # ── 규칙 기반 코스 추천 ────────────────────────────────────────────
-def recommend_course(df: pd.DataFrame) -> list[dict]:
-    if len(df) == 0:
+def recommend_course(places: list[dict]) -> list[dict]:
+    if not places:
         return []
-    valid    = df[df["province"] != "정보없음"]
-    top_prov = valid["province"].value_counts().index[0] if len(valid) > 0 \
-               else df["province"].value_counts().index[0]
-    result   = []
-    used_titles = set()
+    result, used_titles = [], set()
 
     def _course_item(place, cat=None):
         return {
-            "cat":      cat or place["content_type_name"],
-            "title":    place["title"],
-            "addr":     place["addr1"],
-            "prov":     place["province"],
-            "size":     place["dog_size_category"],
-            "info":     place["acmpyTypeCd"],
-            "mapx":     float(place["mapx"]) if pd.notna(place["mapx"]) else None,
-            "mapy":     float(place["mapy"]) if pd.notna(place["mapy"]) else None,
-            "homepage": str(place.get("homepage", "정보없음")),
-            "time":     "",
-            "reason":   "",
+            "cat": cat or place["content_type_name"], "title": place["title"],
+            "addr": place["addr1"], "prov": place.get("province", ""),
+            "size": place["dog_size_category"], "info": place.get("acmpyTypeCd", "정보없음"),
+            "mapx": place.get("mapx"), "mapy": place.get("mapy"),
+            "homepage": place.get("homepage", "정보없음"), "time": "", "reason": "",
         }
 
     for cat in COURSE_ORDER:
-        cat_df = df[df["content_type_name"] == cat]
-        if cat_df.empty:
+        pool = [p for p in places if p["content_type_name"] == cat and p["title"] not in used_titles]
+        if not pool:
             continue
-        cat_df = cat_df[~cat_df["title"].isin(used_titles)]
-        if cat_df.empty:
-            continue
-        same_prov = cat_df[cat_df["province"] == top_prov]
-        pool  = same_prov if len(same_prov) > 0 else cat_df
-        place = pool.sample(1).iloc[0]
+        import random
+        place = random.choice(pool)
         result.append(_course_item(place, cat))
         used_titles.add(place["title"])
         if len(result) >= 4:
             break
-    if len(result) < min(4, len(df)):
-        fill_pool = df[~df["title"].isin(used_titles)]
-        same_prov = fill_pool[fill_pool["province"] == top_prov]
-        fill_pool = same_prov if len(same_prov) > 0 else fill_pool
-        for _, place in fill_pool.sample(min(4 - len(result), len(fill_pool))).iterrows():
+    if len(result) < min(4, len(places)):
+        import random
+        fill_pool = [p for p in places if p["title"] not in used_titles]
+        for place in random.sample(fill_pool, min(4 - len(result), len(fill_pool))):
             result.append(_course_item(place))
             used_titles.add(place["title"])
     return result
 
-# ── AI 코스 추천 ───────────────────────────────────────────────────
+# ── AI 코스 추천 (OpenRouter, 자체 연동) ────────────────────────────
 def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
                         weather_ctx: str = "") -> list[dict]:
     sample = places[:20]
     places_text = "\n".join(
-        f"- {p['title']} | 유형: {p['content_type_name']} | 자치구: {p['gu_name']}"
+        f"- {p['title']} | 유형: {p['content_type_name']}"
         f" | 주소: {p.get('addr1') or '정보없음'}"
         f" | 동반형태: {p.get('acmpyTypeCd') or '정보없음'}"
         f" | 입장가능견종: {p['dog_size_category']}"
@@ -602,29 +545,29 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
         f"[반려동물 동반 가능 장소 목록]\n{places_text}\n\n"
         f"[규칙]\n"
         f"- 위 목록에서 서로 다른 {n_courses}곳을 골라 오전→점심→오후 순서로 자연스러운 코스를 구성하세요.\n"
-        f"- 유형(content_type_name)이 같거나 유사한 장소(예: 박물관+미술관, 카페+카페)는 2곳 이상 선택하지 마세요.\n"
+        f"- 유형(content_type_name)이 같거나 유사한 장소는 2곳 이상 선택하지 마세요.\n"
         f"- reason에 {dog_name}의 이름을 부르며 친근한 말투로, 1~2줄 이내로 작성하세요.\n"
         f"- 좌표·URL·링크는 절대 생성하지 마세요.\n\n"
         f"반드시 아래 JSON 배열 형식으로만 응답하세요 (JSON 외 텍스트 없음, 항목 수 정확히 {n_courses}개):\n"
         f'[\n{example_items}\n]'
     )
     resp = requests.post(
-        "https://api.ennoia.so/api/preset/v2/chat/completions",
-        headers={"project": ENNOEIA_PROJECT, "apiKey": ENNOEIA_KEY,
-                 "Content-Type": "application/json; charset=utf-8"},
-        json={"hash": ENNOEIA_HASH, "params": {},
-              "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}]},
-        timeout=90,
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": OPENROUTER_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.7,
+            "max_tokens": 800,
+        },
+        timeout=60,
     )
     resp.raise_for_status()
     result = resp.json()
-    content = ""
-    if "choices" in result:
-        raw = result["choices"][0]["message"]["content"]
-        content = raw[0].get("text", str(raw)) if isinstance(raw, list) else str(raw)
-    else:
-        content = str(result)
-    content = content.strip()
+    content = result["choices"][0]["message"]["content"].strip()
     if content.startswith("```"):
         start = content.index("[")
         end   = content.rindex("]") + 1
@@ -632,29 +575,26 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
     return json.loads(content)
 
 
-def enrich_ai_course(ai_items: list[dict], df: pd.DataFrame) -> list[dict]:
+def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
+    by_title = {p["title"]: p for p in places}
     result = []
     for item in ai_items:
         title = item.get("title", "")
-        match = df[df["title"] == title]
-        if match.empty:
-            match = df[df["title"].str.contains(title[:min(6, len(title))], na=False, regex=False)]
-        if not match.empty:
-            row = match.iloc[0]
-            mapx = row["mapx"] if "mapx" in row.index else None
-            mapy = row["mapy"] if "mapy" in row.index else None
+        row = by_title.get(title)
+        if row is None:
+            for t, p in by_title.items():
+                if title[:min(6, len(title))] in t:
+                    row = p
+                    break
+        if row is not None:
             result.append({
-                "cat":      row.get("content_type_name", "기타"),
-                "title":    row["title"],
-                "addr":     row.get("addr1", "정보없음"),
-                "prov":     row.get("province", ""),
-                "size":     row.get("dog_size_category", "정보없음"),
-                "info":     row.get("acmpyTypeCd", "정보없음"),
-                "mapx":     float(mapx) if mapx is not None and pd.notna(mapx) else None,
-                "mapy":     float(mapy) if mapy is not None and pd.notna(mapy) else None,
-                "homepage": str(row.get("homepage", "정보없음")),
-                "time":     item.get("time", ""),
-                "reason":   item.get("reason", ""),
+                "cat": row.get("content_type_name", "기타"), "title": row["title"],
+                "addr": row.get("addr1", "정보없음"), "prov": row.get("province", ""),
+                "size": row.get("dog_size_category", "정보없음"),
+                "info": row.get("acmpyTypeCd", "정보없음"),
+                "mapx": row.get("mapx"), "mapy": row.get("mapy"),
+                "homepage": row.get("homepage", "정보없음"),
+                "time": item.get("time", ""), "reason": item.get("reason", ""),
             })
         else:
             result.append({
@@ -665,33 +605,19 @@ def enrich_ai_course(ai_items: list[dict], df: pd.DataFrame) -> list[dict]:
             })
     return result
 
-def build_filter_map_picks(df: pd.DataFrame, limit: int = 4) -> list[dict]:
-    if df.empty:
+def build_filter_map_picks(places: list[dict], limit: int = 4) -> list[dict]:
+    if not places:
         return []
-    picks = df.copy()
-    if "content_type_name" in picks.columns:
-        picks["_cat_rank"] = picks["content_type_name"].map(
-            {cat: idx for idx, cat in enumerate(COURSE_ORDER)}
-        ).fillna(len(COURSE_ORDER))
-    else:
-        picks["_cat_rank"] = len(COURSE_ORDER)
-    picks = picks.sort_values(["_cat_rank", "title"], kind="stable").head(limit)
+    rank = {cat: idx for idx, cat in enumerate(COURSE_ORDER)}
+    picks = sorted(places, key=lambda p: (rank.get(p["content_type_name"], len(COURSE_ORDER)), p["title"]))[:limit]
     return [
         {
-            "title": row["title"],
-            "cat": row.get("content_type_name", "기타"),
-            "addr": row.get("addr1", "정보없음"),
-            "prov": row.get("province", ""),
-            "size": row.get("dog_size_category", "정보없음"),
-            "info": row.get("acmpyTypeCd", "정보없음"),
-            "mapx": float(row["mapx"]),
-            "mapy": float(row["mapy"]),
-            "homepage": str(row.get("homepage", "정보없음")),
-            "time": "",
-            "reason": "",
+            "title": p["title"], "cat": p["content_type_name"], "addr": p.get("addr1", "정보없음"),
+            "prov": p.get("province", ""), "size": p["dog_size_category"], "info": p.get("acmpyTypeCd", "정보없음"),
+            "mapx": p["mapx"], "mapy": p["mapy"], "homepage": p.get("homepage", "정보없음"),
+            "time": "", "reason": "",
         }
-        for _, row in picks.iterrows()
-        if pd.notna(row.get("mapx")) and pd.notna(row.get("mapy"))
+        for p in picks if p.get("mapx") and p.get("mapy")
     ]
 
 # ── 세션 상태 초기화 ───────────────────────────────────────────────
@@ -700,8 +626,9 @@ for _k, _v in [("course_cards", []), ("course_ai_text", ""),
     if _k not in st.session_state:
         st.session_state[_k] = _v
 
-# ── 데이터 로드 ────────────────────────────────────────────────────
-df_raw = load_data()
+if not DATA_API_KEY:
+    st.error("⚠️ .env 파일에 DATA_API_KEY(한국관광공사 OpenAPI 인증키)를 추가해주세요.")
+    st.stop()
 
 # ── 사이드바 ───────────────────────────────────────────────────────
 with st.sidebar:
@@ -720,22 +647,28 @@ with st.sidebar:
     dog_size     = {v: k for k, v in SIZE_ICONS.items()}[_size_label]
 
     st.divider()
-    st.header("🔍 필터")
+    st.header("🔍 지역·카테고리")
 
-    all_cats  = sorted(df_raw["content_type_name"].unique().tolist())
-    sel_cats  = st.multiselect("카테고리", all_cats,  key="sel_cats")
+    regions = pp.get_regions(DATA_API_KEY)
+    region_options = ["전국"] + [r["name"] for r in regions]
+    sel_region_name = st.selectbox("시도", region_options, index=1 if len(region_options) > 1 else 0)
+    sel_region_code = None
+    if sel_region_name != "전국":
+        sel_region_code = next((r["code"] for r in regions if r["name"] == sel_region_name), None)
 
-    all_provs = sorted(df_raw["province"].dropna().unique().tolist())
-    sel_provs = st.multiselect("시도",     all_provs, key="sel_provs")
+    sel_signgu_code = None
+    if sel_region_code:
+        signgu_list = pp.get_signgu(DATA_API_KEY, sel_region_code)
+        signgu_options = ["전체"] + [s["name"] for s in signgu_list]
+        sel_signgu_name = st.selectbox("시군구", signgu_options)
+        if sel_signgu_name != "전체":
+            sel_signgu_code = next((s["code"] for s in signgu_list if s["name"] == sel_signgu_name), None)
 
-    _gu_base  = df_raw[df_raw["province"].isin(sel_provs)] if sel_provs else df_raw
-    all_gus   = sorted(_gu_base["gu_name"].dropna().unique().tolist())
-    sel_gus   = st.multiselect("자치구",   all_gus,   key="sel_gus")
+    all_cats = COURSE_ORDER
+    sel_cats = st.multiselect("카테고리", all_cats, key="sel_cats")
 
     def _reset_filters():
         st.session_state["sel_cats"] = []
-        st.session_state["sel_provs"] = []
-        st.session_state["sel_gus"] = []
         st.session_state.course_cards      = []
         st.session_state.course_ai_text    = ""
         st.session_state.course_map_places = []
@@ -745,7 +678,7 @@ with st.sidebar:
 
     st.divider()
     st.header("🌤️ 날씨")
-    _wx_region = sel_provs[0] if sel_provs else "서울"
+    _wx_region = PROV_SHORTEN.get(sel_region_name, "서울") if sel_region_name != "전국" else "서울"
     _nx, _ny   = REGION_GRID.get(_wx_region, (60, 127))
     if KMA_API_KEY:
         _wx = get_weather(_nx, _ny)
@@ -790,19 +723,37 @@ with st.sidebar:
 
     st.divider()
     use_ai    = st.toggle("🤖 AI 코스 추천 사용",
-                          value=bool(ENNOEIA_KEY), disabled=not bool(ENNOEIA_KEY),
-                          help="ENNOEIA_API_KEY가 없으면 규칙 기반으로 추천됩니다.")
+                          value=bool(OPENROUTER_API_KEY), disabled=not bool(OPENROUTER_API_KEY),
+                          help="OPENROUTER_API_KEY가 없으면 규칙 기반으로 추천됩니다.")
     do_course = st.button("✨ 코스 추천", type="primary", use_container_width=True)
 
-# ── 데이터 필터링 ──────────────────────────────────────────────────
-df = df_raw.copy()
-df = df[df["dog_size_category"].isin(SIZE_COMPAT[dog_size])]
-if sel_cats:  df = df[df["content_type_name"].isin(sel_cats)]
-if sel_provs: df = df[df["province"].isin(sel_provs)]
-if sel_gus:   df = df[df["gu_name"].isin(sel_gus)]
+# ── 데이터 조회 (실시간 OpenAPI) ──────────────────────────────────
+content_type_ids = tuple(
+    {"카페": 39, "애견카페": 39}.get(c, next((k for k, v in CONTENT_TYPES.items() if v == c), None))
+    for c in sel_cats
+) if sel_cats else tuple()
+content_type_ids = tuple(c for c in content_type_ids if c)
+
+with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
+    raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
+    places = pp.enrich_with_details(DATA_API_KEY, raw_places)
+
+_region_name_by_code = {r["code"]: r["name"] for r in regions}
+for p in places:
+    prov_full = _region_name_by_code.get(p.get("lDongRegnCd"), "정보없음")
+    p["province"] = PROV_SHORTEN.get(prov_full, prov_full)
+    p["gu_name"]  = "정보없음"
+    if sel_region_code and p.get("lDongSignguCd"):
+        _signgu_map = {s["code"]: s["name"] for s in pp.get_signgu(DATA_API_KEY, sel_region_code)}
+        p["gu_name"] = _signgu_map.get(p["lDongSignguCd"], "정보없음")
+
+# 강아지 크기 + 카테고리(카페 세분류) 필터링
+df = [p for p in places if p["dog_size_category"] in SIZE_COMPAT[dog_size]]
+if sel_cats:
+    df = [p for p in df if p["content_type_name"] in sel_cats]
 
 display_name = dog_name.strip() if dog_name.strip() else "반려견"
-filters_active = bool(sel_cats or sel_provs or sel_gus)
+filters_active = bool(sel_cats)
 
 # ── 코스 추천 처리 ─────────────────────────────────────────────────
 if do_course:
@@ -810,12 +761,9 @@ if do_course:
         st.sidebar.warning("조건에 맞는 장소가 없습니다.")
     elif use_ai:
         with st.spinner(f"🤖 댕댕맵이 {display_name}를 위한 코스를 추천 중... 잠시만 기다려 주세요!"):
-            ai_cols = [c for c in ["title","content_type_name","province","gu_name",
-                                   "addr1","acmpyTypeCd","dog_size_category"] if c in df.columns]
-            # 날씨 컨텍스트 생성
             _weather_ctx = ""
-            if KMA_API_KEY and sel_provs:
-                _wx = get_weather(*REGION_GRID.get(sel_provs[0], (60, 127)))
+            if KMA_API_KEY:
+                _wx = get_weather(_nx, _ny)
                 if _wx:
                     _pty = _wx.get("PTY", "0")
                     _sky = _wx.get("SKY", "1")
@@ -827,8 +775,7 @@ if do_course:
                     elif float(_tmp) >= 28:
                         _weather_ctx += " → 그늘·실내 장소 우선 권장"
             try:
-                ai_items = ai_recommend_course(display_name, dog_size,
-                                               df[ai_cols].to_dict("records"), _weather_ctx)
+                ai_items = ai_recommend_course(display_name, dog_size, df, _weather_ctx)
                 course   = enrich_ai_course(ai_items, df)
             except Exception as e:
                 course = []
@@ -862,53 +809,35 @@ st.markdown("""
     🐾 댕댕맵
   </div>
   <div style="color:#C06080;font-size:0.9rem;margin-top:6px;font-weight:600;letter-spacing:0.3px">
-    전국 반려견 동반 관광 맞춤 추천 플랫폼 &nbsp;✦&nbsp; 2026 한국관광공사 공모전
+    전국 반려견 동반 관광 맞춤 추천 플랫폼 &nbsp;✦&nbsp; 2026 관광데이터 활용 공모전 출품작
   </div>
 </div>""", unsafe_allow_html=True)
 
 # ── 통계 ──────────────────────────────────────────────────────────
+_provinces_shown = {p["province"] for p in df}
+_cats_shown = {p["content_type_name"] for p in df}
 c1, c2, c3 = st.columns(3)
 c1.metric("🗺️ 검색된 장소", f"{len(df)}곳")
-c2.metric("📍 시도",        f"{df['province'].nunique()}개")
-c3.metric("🏷️ 카테고리",    f"{df['content_type_name'].nunique()}개")
+c2.metric("📍 시도",        f"{len(_provinces_shown)}개")
+c3.metric("🏷️ 카테고리",    f"{len(_cats_shown)}개")
 
 # ── 결과 없음 안내 ─────────────────────────────────────────────────
 if len(df) == 0:
-    st.warning("🔍 조건에 맞는 장소가 없습니다.")
-    base = df_raw[df_raw["dog_size_category"].isin(SIZE_COMPAT[dog_size])]
-    if sel_gus:
-        tmp = base.copy()
-        if sel_cats:  tmp = tmp[tmp["content_type_name"].isin(sel_cats)]
-        if sel_provs: tmp = tmp[tmp["province"].isin(sel_provs)]
-        if len(tmp) > 0:
-            st.info(f"💡 자치구 필터를 해제하면 **{len(tmp)}곳** 검색됩니다.")
-    elif sel_provs:
-        tmp = base[base["content_type_name"].isin(sel_cats)] if sel_cats else base.copy()
-        if len(tmp) > 0:
-            st.info(f"💡 시도 필터를 해제하면 **{len(tmp)}곳** 검색됩니다.")
-    elif sel_cats:
-        if len(base) > 0:
-            st.info(f"💡 카테고리 필터를 해제하면 **{len(base)}곳** 검색됩니다.")
+    st.warning("🔍 조건에 맞는 장소가 없습니다. 지역·카테고리 필터를 조정해보세요.")
 
 # ── 지도 (클러스터링 + 코스 마커 + 범례) ──────────────────────────
 filter_map_picks = []
 if not KAKAO_JS_KEY:
     st.warning("⚠️ .env 파일에 KAKAO_JS_KEY를 추가해주세요.")
 else:
-    map_cols   = [c for c in ["title","addr1","mapx","mapy","province","content_type_name",
-                               "gu_name","dog_size_category","acmpyTypeCd",
-                               "tel","opertime","homepage"] if c in df.columns]
-    places_df  = df[map_cols].copy()
-    places_df["tel"] = places_df["tel"].replace("nan", "정보없음").fillna("정보없음")
-    filter_map_picks = build_filter_map_picks(places_df) if filters_active else []
+    filter_map_picks = build_filter_map_picks(df) if filters_active else []
     map_focus_places = (
         st.session_state.course_map_places
         if st.session_state.course_map_places
         else filter_map_picks
     )
     components.html(
-        build_map_html(places_df.to_dict("records"), KAKAO_JS_KEY,
-                       map_focus_places),
+        build_map_html(df, KAKAO_JS_KEY, map_focus_places),
         height=550,
     )
 
@@ -982,12 +911,13 @@ if recommendation_cards:
     )
 
 # ── 전체 장소 목록 ──────────────────────────────────────────────────
-with st.expander("📋 전체 장소 목록 보기"):
+with st.expander("📋 전체 장소 목록 보기 (한국관광공사 OpenAPI 실시간 조회 결과)"):
     if len(df) > 0:
-        show_cols = [c for c in ["title","province","gu_name","content_type_name",
-                                  "dog_size_category","acmpyTypeCd","addr1"] if c in df.columns]
+        import pandas as pd
+        show_df = pd.DataFrame(df)[["title", "province", "gu_name", "content_type_name",
+                                     "dog_size_category", "acmpyTypeCd", "addr1"]]
         st.dataframe(
-            df[show_cols].rename(columns={
+            show_df.rename(columns={
                 "title": "장소명", "province": "시도", "gu_name": "자치구",
                 "content_type_name": "카테고리", "dog_size_category": "견종크기",
                 "acmpyTypeCd": "동반형태", "addr1": "주소",
