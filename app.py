@@ -67,8 +67,8 @@ hr { border-color: #FFD6E7 !important; border-width: 1.5px !important; }
 [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { color: #C06080 !important; }
 .stAlert { border-radius: 12px !important; }
 iframe[src*="streamlit_geolocation"] {
-    width: 40px !important;
-    height: 40px !important;
+    width: 32px !important;
+    height: 30px !important;
 }
 </style>""", unsafe_allow_html=True)
 
@@ -694,8 +694,11 @@ with st.sidebar:
 
     with st.expander("📍 내 위치 주변에서 찾기", expanded=st.session_state.nearby_active):
         with st.container(border=True):
-            st.caption("🐾 아래 버튼을 눌러 위치 권한을 허용해 주세요")
-            _loc = streamlit_geolocation()
+            _col_icon, _col_text = st.columns([1, 4], gap="small", vertical_alignment="center")
+            with _col_icon:
+                _loc = streamlit_geolocation()
+            with _col_text:
+                st.caption("🐾 아래 버튼을 눌러\n위치 권한을 허용해 주세요")
         _nearby_radius = st.slider("반경(m)", 500, 5000, 2000, step=500)
         if _loc and _loc.get("latitude") is not None:
             _new_coords = (_loc["latitude"], _loc["longitude"])
