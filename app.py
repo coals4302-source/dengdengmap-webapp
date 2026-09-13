@@ -630,6 +630,15 @@ if not DATA_API_KEY:
     st.error("⚠️ .env 파일에 DATA_API_KEY(한국관광공사 OpenAPI 인증키)를 추가해주세요.")
     st.stop()
 
+try:
+    _regions_preload = pp.get_regions(DATA_API_KEY)
+except api.KtoApiError as e:
+    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    if st.button("🔄 다시 시도"):
+        st.cache_data.clear()
+        st.rerun()
+    st.stop()
+
 # ── 사이드바 ───────────────────────────────────────────────────────
 with st.sidebar:
     st.markdown("""
@@ -649,7 +658,7 @@ with st.sidebar:
     st.divider()
     st.header("🔍 지역·카테고리")
 
-    regions = pp.get_regions(DATA_API_KEY)
+    regions = _regions_preload
     region_options = ["전국"] + [r["name"] for r in regions]
     sel_region_name = st.selectbox("시도", region_options, index=1 if len(region_options) > 1 else 0)
     sel_region_code = None
@@ -658,7 +667,11 @@ with st.sidebar:
 
     sel_signgu_code = None
     if sel_region_code:
-        signgu_list = pp.get_signgu(DATA_API_KEY, sel_region_code)
+        try:
+            signgu_list = pp.get_signgu(DATA_API_KEY, sel_region_code)
+        except api.KtoApiError:
+            signgu_list = []
+            st.caption("⚠️ 시군구 목록을 불러오지 못했습니다.")
         signgu_options = ["전체"] + [s["name"] for s in signgu_list]
         sel_signgu_name = st.selectbox("시군구", signgu_options)
         if sel_signgu_name != "전체":
@@ -734,18 +747,28 @@ content_type_ids = tuple(
 ) if sel_cats else tuple()
 content_type_ids = tuple(c for c in content_type_ids if c)
 
-with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
-    raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
-    places = pp.enrich_with_details(DATA_API_KEY, raw_places)
+try:
+    with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
+        raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
+        places = pp.enrich_with_details(DATA_API_KEY, raw_places)
+except api.KtoApiError as e:
+    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    places = []
 
 _region_name_by_code = {r["code"]: r["name"] for r in regions}
+_signgu_cache: dict[str, dict] = {}
 for p in places:
     prov_full = _region_name_by_code.get(p.get("lDongRegnCd"), "정보없음")
     p["province"] = PROV_SHORTEN.get(prov_full, prov_full)
     p["gu_name"]  = "정보없음"
-    if sel_region_code and p.get("lDongSignguCd"):
-        _signgu_map = {s["code"]: s["name"] for s in pp.get_signgu(DATA_API_KEY, sel_region_code)}
-        p["gu_name"] = _signgu_map.get(p["lDongSignguCd"], "정보없음")
+    _rcode = sel_region_code
+    if _rcode and p.get("lDongSignguCd"):
+        if _rcode not in _signgu_cache:
+            try:
+                _signgu_cache[_rcode] = {s["code"]: s["name"] for s in pp.get_signgu(DATA_API_KEY, _rcode)}
+            except api.KtoApiError:
+                _signgu_cache[_rcode] = {}
+        p["gu_name"] = _signgu_cache[_rcode].get(p["lDongSignguCd"], "정보없음")
 
 # 강아지 크기 + 카테고리(카페 세분류) 필터링
 df = [p for p in places if p["dog_size_category"] in SIZE_COMPAT[dog_size]]
@@ -811,7 +834,18 @@ st.markdown("""
   <div style="color:#C06080;font-size:0.9rem;margin-top:6px;font-weight:600;letter-spacing:0.3px">
     전국 반려견 동반 관광 맞춤 추천 플랫폼 &nbsp;✦&nbsp; 2026 관광데이터 활용 공모전 출품작
   </div>
+  <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
+              border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
+    🏛️ 한국관광공사 공식 데이터 실시간 연동 · 파일 캐시 없이 매 조회마다 OpenAPI 직접 호출
+  </div>
 </div>""", unsafe_allow_html=True)
+
+with st.expander("❓ 처음이신가요? 이용 방법 보기"):
+    st.markdown("""
+1. **왼쪽 사이드바**에서 우리 강아지 크기와 가고 싶은 **지역·카테고리**를 선택하세요 (또는 "📍 내 주변에서 찾기"로 장소명 검색)
+2. 지도와 카드에서 장소별 **동반형태 배지**(전구역 동반가능 / 일부구역 동반가능 등)로 정확한 조건을 확인하세요
+3. **"✨ 코스 추천"** 버튼을 누르면 오늘 날씨를 반영한 하루 코스를 바로 받아볼 수 있어요
+""")
 
 # ── 통계 ──────────────────────────────────────────────────────────
 _provinces_shown = {p["province"] for p in df}
