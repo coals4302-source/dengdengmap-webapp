@@ -693,10 +693,16 @@ with st.sidebar:
         _loc = streamlit_geolocation()
         _nearby_radius = st.slider("반경(m)", 500, 5000, 2000, step=500)
         if _loc and _loc.get("latitude") is not None:
-            st.session_state.nearby_active = True
-            st.session_state.nearby_x = _loc["longitude"]
-            st.session_state.nearby_y = _loc["latitude"]
-            st.session_state.nearby_radius = _nearby_radius
+            _new_coords = (_loc["latitude"], _loc["longitude"])
+            # 컴포넌트는 마지막 클릭 값을 계속 반환하므로, 실제로 값이 바뀐
+            # 경우에만 활성화한다 (그렇지 않으면 '해제'/'필터 초기화' 후에도
+            # 다음 재실행에서 같은 값이 되돌아와 다시 켜지는 문제가 생김).
+            if st.session_state.get("_last_geoloc") != _new_coords:
+                st.session_state._last_geoloc = _new_coords
+                st.session_state.nearby_active = True
+                st.session_state.nearby_x = _loc["longitude"]
+                st.session_state.nearby_y = _loc["latitude"]
+                st.session_state.nearby_radius = _nearby_radius
         if st.session_state.nearby_active:
             st.caption(f"📍 현재 위치 기준 반경 {st.session_state.get('nearby_radius', 2000)}m 내 검색 중")
             if st.button("❌ 내 위치 검색 해제", use_container_width=True):
@@ -979,7 +985,7 @@ if recommendation_cards:
 
     st.markdown(
         '<div style="margin-top:10px;font-size:0.78rem;color:#999;text-align:center">'
-        '⚠️ 폐업한 장소가 존재할 수 있으니, 방문 전 반드시 링크를 통해 영업 여부를 확인해 주세요.'
+        '⚠️ 폐업했거나 공공데이터의 좌표 오류로 실제 위치와 다르게 표시되는 장소가 드물게 있을 수 있으니, 방문 전 반드시 링크와 상호명을 대조해 확인해 주세요.'
         '</div>',
         unsafe_allow_html=True,
     )
