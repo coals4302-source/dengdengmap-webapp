@@ -624,9 +624,7 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
         f"[규칙]\n"
         f"- 위 목록에서 서로 다른 {n_courses}곳을 골라 오전→점심→오후 순서로 자연스러운 코스를 구성하세요.\n"
         f"- 유형(content_type_name)이 같거나 유사한 장소는 2곳 이상 선택하지 마세요.\n"
-        f"- reason에 {dog_name}의 이름을 부르며 친근한 말투로, 1~2줄 이내로 작성하세요.\n"
-        f"- 유형이 음식점/카페/애견카페인 장소는 reason 끝에 '(반려동물 동반 가능 여부는 방문 전 확인해 주세요)'를"
-        f" 자연스럽게 덧붙이세요. 식품위생법상 동반출입 위생기준을 실제로 통과했는지는 이 목록만으로 보장되지 않습니다.\n"
+        f"- reason에 {dog_name}의 이름을 부르며 친근한 말투로, 이 장소만의 특징이나 꿀팁을 1~2줄 이내로 작성하세요.\n"
         f"- 좌표·URL·링크는 절대 생성하지 마세요.\n\n"
         f"반드시 아래 JSON 배열 형식으로만 응답하세요 (JSON 외 텍스트 없음, 항목 수 정확히 {n_courses}개):\n"
         f'[\n{example_items}\n]'
