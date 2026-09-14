@@ -90,6 +90,9 @@ CARD_STYLES  = [
     {"bg": "#F5F0FF", "border": "#C7CEEA", "num": "③"},
     {"bg": "#FFF8F0", "border": "#FFDAC1", "num": "④"},
 ]
+# 식품위생법 시행규칙(2026.3.1 시행)상 반려동물 동반출입 위생기준 적용 대상 업종.
+# 공공데이터의 "동반 가능" 표시가 이 기준 통과를 보증하지 않으므로 주의 배지를 띄운다.
+FOOD_LAW_CATS = {"음식점", "카페", "애견카페"}
 
 # 법정동 시도명(전체) → 기상청 조회용 축약형 (REGION_GRID 키와 일치)
 PROV_SHORTEN = {
@@ -507,7 +510,8 @@ def recommend_course(places: list[dict]) -> list[dict]:
             "addr": place["addr1"], "prov": place.get("province", ""),
             "size": place["dog_size_category"], "info": place.get("acmpyTypeCd", "정보없음"),
             "mapx": place.get("mapx"), "mapy": place.get("mapy"),
-            "homepage": place.get("homepage", "정보없음"), "time": "", "reason": "",
+            "homepage": place.get("homepage", "정보없음"), "tel": place.get("tel", "정보없음"),
+            "time": "", "reason": "",
         }
 
     for cat in COURSE_ORDER:
@@ -553,6 +557,8 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
         f"- 위 목록에서 서로 다른 {n_courses}곳을 골라 오전→점심→오후 순서로 자연스러운 코스를 구성하세요.\n"
         f"- 유형(content_type_name)이 같거나 유사한 장소는 2곳 이상 선택하지 마세요.\n"
         f"- reason에 {dog_name}의 이름을 부르며 친근한 말투로, 1~2줄 이내로 작성하세요.\n"
+        f"- 유형이 음식점/카페/애견카페인 장소는 reason 끝에 '(반려동물 동반 가능 여부는 방문 전 확인해 주세요)'를"
+        f" 자연스럽게 덧붙이세요. 식품위생법상 동반출입 위생기준을 실제로 통과했는지는 이 목록만으로 보장되지 않습니다.\n"
         f"- 좌표·URL·링크는 절대 생성하지 마세요.\n\n"
         f"반드시 아래 JSON 배열 형식으로만 응답하세요 (JSON 외 텍스트 없음, 항목 수 정확히 {n_courses}개):\n"
         f'[\n{example_items}\n]'
@@ -604,14 +610,14 @@ def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
                 "size": row.get("dog_size_category", "정보없음"),
                 "info": row.get("acmpyTypeCd", "정보없음"),
                 "mapx": row.get("mapx"), "mapy": row.get("mapy"),
-                "homepage": row.get("homepage", "정보없음"),
+                "homepage": row.get("homepage", "정보없음"), "tel": row.get("tel", "정보없음"),
                 "time": item.get("time", ""), "reason": item.get("reason", ""),
             })
         else:
             result.append({
                 "cat": "기타", "title": title, "addr": "정보없음", "prov": "",
                 "size": "정보없음", "info": "정보없음",
-                "mapx": None, "mapy": None, "homepage": "정보없음",
+                "mapx": None, "mapy": None, "homepage": "정보없음", "tel": "정보없음",
                 "time": item.get("time", ""), "reason": item.get("reason", ""),
             })
     return result
@@ -626,7 +632,7 @@ def build_filter_map_picks(places: list[dict], limit: int = 4) -> list[dict]:
             "title": p["title"], "cat": p["content_type_name"], "addr": p.get("addr1", "정보없음"),
             "prov": p.get("province", ""), "size": p["dog_size_category"], "info": p.get("acmpyTypeCd", "정보없음"),
             "mapx": p["mapx"], "mapy": p["mapy"], "homepage": p.get("homepage", "정보없음"),
-            "time": "", "reason": "",
+            "tel": p.get("tel", "정보없음"), "time": "", "reason": "",
         }
         for p in picks if p.get("mapx") and p.get("mapy")
     ]
@@ -970,8 +976,17 @@ if recommendation_cards:
         home_btn = (f'<a href="{homepage}" target="_blank" '
                     f'style="{_ls}color:#059669;border:1px solid #A7F3D0">🔗 홈페이지</a>') \
                    if homepage and homepage not in ("정보없음", "nan") else ""
+        tel = p.get("tel", "정보없음")
+        tel_btn  = (f'<a href="tel:{tel.replace(" ", "")}" '
+                    f'style="{_ls}color:#DC2626;border:1px solid #FCA5A5">📞 전화문의</a>') \
+                   if tel and tel not in ("정보없음", "nan") else ""
         links_row = (f'<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
-                     f'{map_btn}{home_btn}</div>') if (map_btn or home_btn) else ""
+                     f'{tel_btn}{map_btn}{home_btn}</div>') if (tel_btn or map_btn or home_btn) else ""
+        law_badge = (
+            '<div style="margin-top:7px;font-size:0.68rem;color:#C2410C;background:#FFF3E0;'
+            'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
+            '⚠️ 동반 가능 표시는 참고용 · 위생기준 충족 여부는 방문 전 확인</div>'
+        ) if p.get("cat") in FOOD_LAW_CATS else ""
         with col:
             st.markdown(f"""
             <div style="background:{cs['bg']};border:2px solid {cs['border']};
@@ -989,6 +1004,7 @@ if recommendation_cards:
                            border-radius:10px;font-size:0.7rem;margin-left:4px">{p['size']}</span>
               {time_badge}
               {info_line}
+              {law_badge}
               {links_row}
             </div>""", unsafe_allow_html=True)
 
