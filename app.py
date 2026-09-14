@@ -3,6 +3,7 @@ import streamlit.components.v1 as components
 import difflib
 import json
 import os
+import re
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -27,6 +28,7 @@ KMA_API_KEY       = _get_secret("KMA_API_KEY")
 DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
 OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
+FEEDBACK_FORM_URL  = _get_secret("FEEDBACK_FORM_URL")  # 정보 오류 제보용 구글폼 링크(선택)
 
 st.set_page_config(page_title="🐾 댕댕맵", page_icon="🐾", layout="wide")
 
@@ -78,6 +80,7 @@ SIZE_COLORS   = pp.SIZE_COLORS
 CAT_COLORS    = pp.CAT_COLORS
 COURSE_ORDER  = pp.COURSE_ORDER
 CONTENT_TYPES = pp.CONTENT_TYPES
+ACCOMPANY_SCOPE_LABELS = pp.ACCOMPANY_SCOPE_LABELS
 SIZE_ICONS = {
     "전체 (필터 없음)":   "🐾 전체",
     "소형견 (10kg 미만)": "🐩 소형",
@@ -498,6 +501,23 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
 {sdk_loader}
 </body></html>"""
 
+# ── 동반 시 준비물 체크리스트 ─────────────────────────────────────
+def parse_checklist(need_mtr: str, etc_info: str) -> list[str]:
+    """acmpyNeedMtr(동반시 필요사항)·etcAcmpyInfo(기타 동반정보) 자유 텍스트를
+    짧은 항목 목록으로 쪼개 방문 전 준비물을 한눈에 보여준다."""
+    items, seen = [], set()
+    for field in (need_mtr, etc_info):
+        if not field or field in ("정보없음", "nan"):
+            continue
+        for line in field.split("\n"):
+            for chunk in re.split(r"[,/·;]", line):
+                chunk = chunk.strip(" -•*\t")
+                if chunk and chunk not in seen:
+                    seen.add(chunk)
+                    items.append(chunk)
+    return items[:6]
+
+
 # ── 규칙 기반 코스 추천 ────────────────────────────────────────────
 def recommend_course(places: list[dict]) -> list[dict]:
     if not places:
@@ -511,6 +531,7 @@ def recommend_course(places: list[dict]) -> list[dict]:
             "size": place["dog_size_category"], "info": place.get("acmpyTypeCd", "정보없음"),
             "mapx": place.get("mapx"), "mapy": place.get("mapy"),
             "homepage": place.get("homepage", "정보없음"), "tel": place.get("tel", "정보없음"),
+            "need_mtr": place.get("acmpyNeedMtr", "정보없음"), "etc_info": place.get("etcAcmpyInfo", "정보없음"),
             "time": "", "reason": "",
         }
 
@@ -611,6 +632,7 @@ def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
                 "info": row.get("acmpyTypeCd", "정보없음"),
                 "mapx": row.get("mapx"), "mapy": row.get("mapy"),
                 "homepage": row.get("homepage", "정보없음"), "tel": row.get("tel", "정보없음"),
+                "need_mtr": row.get("acmpyNeedMtr", "정보없음"), "etc_info": row.get("etcAcmpyInfo", "정보없음"),
                 "time": item.get("time", ""), "reason": item.get("reason", ""),
             })
         else:
@@ -618,6 +640,7 @@ def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
                 "cat": "기타", "title": title, "addr": "정보없음", "prov": "",
                 "size": "정보없음", "info": "정보없음",
                 "mapx": None, "mapy": None, "homepage": "정보없음", "tel": "정보없음",
+                "need_mtr": "정보없음", "etc_info": "정보없음",
                 "time": item.get("time", ""), "reason": item.get("reason", ""),
             })
     return result
@@ -632,7 +655,9 @@ def build_filter_map_picks(places: list[dict], limit: int = 4) -> list[dict]:
             "title": p["title"], "cat": p["content_type_name"], "addr": p.get("addr1", "정보없음"),
             "prov": p.get("province", ""), "size": p["dog_size_category"], "info": p.get("acmpyTypeCd", "정보없음"),
             "mapx": p["mapx"], "mapy": p["mapy"], "homepage": p.get("homepage", "정보없음"),
-            "tel": p.get("tel", "정보없음"), "time": "", "reason": "",
+            "tel": p.get("tel", "정보없음"),
+            "need_mtr": p.get("acmpyNeedMtr", "정보없음"), "etc_info": p.get("etcAcmpyInfo", "정보없음"),
+            "time": "", "reason": "",
         }
         for p in picks if p.get("mapx") and p.get("mapy")
     ]
@@ -697,6 +722,10 @@ with st.sidebar:
 
     all_cats = COURSE_ORDER
     sel_cats = st.multiselect("카테고리", all_cats, key="sel_cats")
+    sel_accompany = st.multiselect(
+        "동반형태", ACCOMPANY_SCOPE_LABELS, key="sel_accompany",
+        help="일부구역만 동반 가능한 곳을 전체 동반 가능으로 오인해 헛걸음하는 걸 막기 위한 필터예요.",
+    )
 
     with st.expander("📍 내 위치 주변에서 찾기", expanded=st.session_state.nearby_active):
         with st.container(border=True):
@@ -726,6 +755,7 @@ with st.sidebar:
 
     def _reset_filters():
         st.session_state["sel_cats"] = []
+        st.session_state["sel_accompany"] = []
         st.session_state.course_cards      = []
         st.session_state.course_ai_text    = ""
         st.session_state.course_map_places = []
@@ -829,6 +859,8 @@ for p in places:
 df = [p for p in places if p["dog_size_category"] in SIZE_COMPAT[dog_size]]
 if sel_cats:
     df = [p for p in df if p["content_type_name"] in sel_cats]
+if sel_accompany:
+    df = [p for p in df if p.get("accompany_scope", "정보없음") in sel_accompany]
 
 display_name = dog_name.strip() if dog_name.strip() else "반려견"
 filters_active = bool(sel_cats)
@@ -898,7 +930,7 @@ st.markdown("""
 with st.expander("❓ 처음이신가요? 이용 방법 보기"):
     st.markdown("""
 1. **왼쪽 사이드바**에서 우리 강아지 크기와 가고 싶은 **지역·카테고리**를 선택하세요 (또는 "📍 내 위치 주변에서 찾기"로 현재 위치 기준 검색)
-2. 지도와 카드에서 장소별 **동반형태 배지**(전구역 동반가능 / 일부구역 동반가능 등)로 정확한 조건을 확인하세요
+2. 지도와 카드에서 장소별 **동반형태 배지**(전구역 동반가능 / 일부구역 동반가능 등)로 정확한 조건을 확인하세요 — 사이드바의 **"동반형태" 필터**로 전구역 동반가능한 곳만 미리 골라볼 수도 있어요
 3. **"✨ 코스 추천"** 버튼을 누르면 오늘 날씨를 반영한 하루 코스를 바로 받아볼 수 있어요
 4. ⚠️ 음식점의 "동반 가능" 표시는 **식품위생법 시행규칙(2026.3.1 시행)에 따른 위생·안전기준 통과 여부와는 별개**입니다. 기준을 통과해 지자체 현장점검까지 마친 업소만 합법적으로 운영 중이므로, 방문 전 매장에 직접 전화로 확인하는 것을 권장해요.
 """)
@@ -980,13 +1012,26 @@ if recommendation_cards:
         tel_btn  = (f'<a href="tel:{tel.replace(" ", "")}" '
                     f'style="{_ls}color:#DC2626;border:1px solid #FCA5A5">📞 전화문의</a>') \
                    if tel and tel not in ("정보없음", "nan") else ""
+        report_btn = (
+            f'<a href="{FEEDBACK_FORM_URL}" target="_blank" '
+            f'style="{_ls}color:#B45309;border:1px solid #FDE68A">🚩 정보 제보</a>'
+        ) if FEEDBACK_FORM_URL else ""
         links_row = (f'<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
-                     f'{tel_btn}{map_btn}{home_btn}</div>') if (tel_btn or map_btn or home_btn) else ""
+                     f'{tel_btn}{map_btn}{home_btn}{report_btn}</div>') \
+                    if (tel_btn or map_btn or home_btn or report_btn) else ""
         law_badge = (
             '<div style="margin-top:7px;font-size:0.68rem;color:#C2410C;background:#FFF3E0;'
             'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
             '⚠️ 동반 가능 표시는 참고용 · 위생기준 충족 여부는 방문 전 확인</div>'
         ) if p.get("cat") in FOOD_LAW_CATS else ""
+        checklist_items = parse_checklist(p.get("need_mtr", "정보없음"), p.get("etc_info", "정보없음"))
+        checklist_html = (
+            '<details style="margin-top:7px;font-size:0.72rem;color:#555">'
+            '<summary style="cursor:pointer;font-weight:700;color:#7B4F8A">🎒 방문 전 준비물 확인</summary>'
+            '<ul style="margin:4px 0 0 0;padding-left:16px;line-height:1.5">'
+            + "".join(f"<li>{item}</li>" for item in checklist_items) +
+            '</ul></details>'
+        ) if checklist_items else ""
         with col:
             st.markdown(f"""
             <div style="background:{cs['bg']};border:2px solid {cs['border']};
@@ -1005,6 +1050,7 @@ if recommendation_cards:
               {time_badge}
               {info_line}
               {law_badge}
+              {checklist_html}
               {links_row}
             </div>""", unsafe_allow_html=True)
 

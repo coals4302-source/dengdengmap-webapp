@@ -75,6 +75,26 @@ def classify_dog_size(acmpy_psbl_cpam: str) -> str:
     return "정보없음"
 
 
+ACCOMPANY_SCOPE_LABELS = ["전구역 동반가능", "일부구역 동반가능", "정보없음"]
+
+
+def classify_accompany_scope(acmpy_type_cd: str) -> str:
+    """acmpyTypeCd(동반유형코드) 텍스트를 동반 허용 범위로 정규화.
+
+    이 필드도 코드값이 아니라 자유 서술 텍스트("전구역 동반가능" 등)로 내려오므로,
+    "일부 구역만 동반 가능한데 전체 동반 가능으로 오인해 헛걸음하는" 문제를
+    줄이기 위해 검색 단계에서부터 필터링할 수 있도록 정규화한다.
+    """
+    t = (acmpy_type_cd or "").replace(" ", "")
+    if not t:
+        return "정보없음"
+    if "일부" in t:
+        return "일부구역 동반가능"
+    if "전구역" in t or "전체" in t or "전지역" in t:
+        return "전구역 동반가능"
+    return "정보없음"
+
+
 def reclassify_category(title: str, content_type_name: str) -> str:
     if _DOG_CAFE_PAT.search(title or ""):
         return "애견카페"
@@ -202,10 +222,12 @@ def _enrich_one(service_key: str, p: dict) -> dict:
     opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
 
     acmpy_psbl_cpam = pet.get("acmpyPsblCpam", "")
+    acmpy_type_cd = pet.get("acmpyTypeCd", "")
     return {
         **p,
         "dog_size_category": classify_dog_size(acmpy_psbl_cpam),
-        "acmpyTypeCd": pet.get("acmpyTypeCd") or "정보없음",
+        "accompany_scope": classify_accompany_scope(acmpy_type_cd),
+        "acmpyTypeCd": acmpy_type_cd or "정보없음",
         "acmpyPsblCpam": acmpy_psbl_cpam or "정보없음",
         "acmpyNeedMtr": pet.get("acmpyNeedMtr") or "정보없음",
         "etcAcmpyInfo": pet.get("etcAcmpyInfo") or "정보없음",
