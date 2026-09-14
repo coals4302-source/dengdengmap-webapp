@@ -1036,8 +1036,9 @@ if recommendation_cards:
         cs = CARD_STYLES[i % len(CARD_STYLES)]
         addr_short   = p["addr"][:35] + ("…" if len(p["addr"]) > 35 else "")
         reason_text  = p.get("reason") or (p["info"] if p["info"] != "정보없음" else "")
-        info_line    = (f'<div style="font-size:0.72rem;color:#666;margin-top:6px;line-height:1.5">'
-                        f'{reason_text[:60]}</div>') if reason_text else ""
+        info_line    = (f'<div style="font-size:0.72rem;color:#666;margin-top:6px;line-height:1.5;'
+                        f'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">'
+                        f'{reason_text}</div>') if reason_text else ""
         time_badge   = (f'<span style="background:#E8D5F5;color:#7B4F8A;padding:2px 8px;'
                         f'border-radius:10px;font-size:0.7rem;margin-left:4px">{p["time"]}</span>') \
                        if p.get("time") else ""
