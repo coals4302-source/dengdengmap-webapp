@@ -28,7 +28,8 @@ KMA_API_KEY       = _get_secret("KMA_API_KEY")
 DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
 OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
-FEEDBACK_FORM_URL  = _get_secret("FEEDBACK_FORM_URL")  # 정보 오류 제보용 구글폼 링크(선택)
+NOTION_API_KEY        = _get_secret("NOTION_API_KEY")
+NOTION_FEEDBACK_DB_ID = _get_secret("NOTION_FEEDBACK_DB_ID")
 
 st.set_page_config(page_title="🐾 댕댕맵", page_icon="🐾", layout="wide")
 
@@ -516,6 +517,37 @@ def parse_checklist(need_mtr: str, etc_info: str) -> list[str]:
                     seen.add(chunk)
                     items.append(chunk)
     return items[:6]
+
+
+# ── 정보 제보 (자체 폼 → Notion 데이터베이스 자동 적재) ──────────────
+def submit_feedback(title: str, issue_type: str, detail: str, map_link: str) -> bool:
+    """카드의 제보 폼 제출 내용을 Notion 데이터베이스에 새 행으로 저장한다.
+    구글폼 대신 앱 안에서 바로 수집해, 팀이 보는 Notion에 즉시 반영되게 한다."""
+    if not NOTION_API_KEY or not NOTION_FEEDBACK_DB_ID:
+        return False
+    properties = {
+        "장소명": {"title": [{"text": {"content": (title or "정보없음")[:200]}}]},
+        "문제유형": {"select": {"name": issue_type}},
+        "상세내용": {"rich_text": [{"text": {"content": (detail or "")[:1900]}}]},
+        "제출일시": {"date": {"start": datetime.now().isoformat()}},
+        "상태": {"select": {"name": "미확인"}},
+    }
+    if map_link:
+        properties["카카오맵링크"] = {"url": map_link}
+    try:
+        resp = requests.post(
+            "https://api.notion.com/v1/pages",
+            headers={
+                "Authorization": f"Bearer {NOTION_API_KEY}",
+                "Notion-Version": "2022-06-28",
+                "Content-Type": "application/json",
+            },
+            json={"parent": {"database_id": NOTION_FEEDBACK_DB_ID}, "properties": properties},
+            timeout=10,
+        )
+        return resp.status_code == 200
+    except requests.exceptions.RequestException:
+        return False
 
 
 # ── 규칙 기반 코스 추천 ────────────────────────────────────────────
@@ -1012,13 +1044,9 @@ if recommendation_cards:
         tel_btn  = (f'<a href="tel:{tel.replace(" ", "")}" '
                     f'style="{_ls}color:#DC2626;border:1px solid #FCA5A5">📞 전화문의</a>') \
                    if tel and tel not in ("정보없음", "nan") else ""
-        report_btn = (
-            f'<a href="{FEEDBACK_FORM_URL}" target="_blank" '
-            f'style="{_ls}color:#B45309;border:1px solid #FDE68A">🚩 정보 제보</a>'
-        ) if FEEDBACK_FORM_URL else ""
         links_row = (f'<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
-                     f'{tel_btn}{map_btn}{home_btn}{report_btn}</div>') \
-                    if (tel_btn or map_btn or home_btn or report_btn) else ""
+                     f'{tel_btn}{map_btn}{home_btn}</div>') \
+                    if (tel_btn or map_btn or home_btn) else ""
         law_badge = (
             '<div style="margin-top:7px;font-size:0.68rem;color:#C2410C;background:#FFF3E0;'
             'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
@@ -1053,6 +1081,20 @@ if recommendation_cards:
               {checklist_html}
               {links_row}
             </div>""", unsafe_allow_html=True)
+            if NOTION_API_KEY and NOTION_FEEDBACK_DB_ID:
+                with st.popover("🚩 정보 제보", use_container_width=True):
+                    st.caption(f"'{p['title']}'에 대해 제보해 주세요")
+                    issue_type = st.selectbox(
+                        "어떤 점이 다른가요?",
+                        ["폐업함", "위치가 다름", "동반조건이 다름", "기타"],
+                        key=f"issue_type_{i}",
+                    )
+                    issue_detail = st.text_area("상세 내용 (선택)", key=f"issue_detail_{i}", height=80)
+                    if st.button("제출", key=f"issue_submit_{i}", type="primary"):
+                        if submit_feedback(p["title"], issue_type, issue_detail, map_link):
+                            st.success("제보 감사합니다! 확인 후 반영할게요.")
+                        else:
+                            st.error("제출에 실패했습니다. 잠시 후 다시 시도해 주세요.")
 
     st.markdown(
         '<div style="margin-top:10px;font-size:0.78rem;color:#999;text-align:center;line-height:1.6">'
