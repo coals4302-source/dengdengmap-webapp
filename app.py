@@ -177,35 +177,19 @@ def get_walk_suitability(weather: dict) -> tuple[str, str]:
     return "✅ 산책하기 좋아요", "#10B981"
 
 # ── 카카오맵 HTML (클러스터링 + 범례 + 코스 마커 + 운영시간/홈페이지) ──
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_kakao_sdk_script(key: str) -> str:
-    try:
-        resp = requests.get(
-            "https://dapi.kakao.com/v2/maps/sdk.js",
-            params={"appkey": key, "autoload": "false"},
-            timeout=8,
-        )
-        resp.raise_for_status()
-        sdk_script = resp.text.replace("http://t1.daumcdn.net", "https://t1.daumcdn.net")
-        sdk_script = sdk_script.replace('s+"//t1.daumcdn.net', '"https://t1.daumcdn.net')
-        return sdk_script.replace("</script", "<\\/script")
-    except Exception:
-        return ""
-
 def build_map_html(places: list[dict], key: str, course_places: list[dict] = None) -> str:
     places_js = json.dumps(places,          ensure_ascii=False)
     course_js = json.dumps(course_places or [], ensure_ascii=False)
     cat_js    = json.dumps(CAT_COLORS,      ensure_ascii=False)
     size_js   = json.dumps(SIZE_COLORS,     ensure_ascii=False)
-    sdk_script = load_kakao_sdk_script(key)
+    # 카카오 SDK 로더는 자기 자신의 <script src="..."> 쿼리스트링(appkey/autoload)을
+    # document 안에서 스스로 찾아 읽는 방식이라, 서버에서 미리 fetch해 <script> 태그로
+    # 인라인하면 src가 없어 appkey를 못 읽고 조용히 깨진다(=LatLng 등 정의 안 됨).
+    # 반드시 src가 있는 일반 <script> 태그로 로드해야 한다.
     sdk_loader = (
-        f'<script>{sdk_script}</script><script>initKakaoMap();</script>'
-        if sdk_script
-        else (
-            '<script src="https://dapi.kakao.com/v2/maps/sdk.js?'
-            f'appkey={urllib.parse.quote(key)}&autoload=false" '
-            'onload="initKakaoMap()" onerror="handleKakaoMapLoadError()"></script>'
-        )
+        '<script src="https://dapi.kakao.com/v2/maps/sdk.js?'
+        f'appkey={urllib.parse.quote(key)}&autoload=false" '
+        'onload="initKakaoMap()" onerror="handleKakaoMapLoadError()"></script>'
     )
 
     if course_places:
