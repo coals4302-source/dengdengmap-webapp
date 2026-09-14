@@ -186,7 +186,38 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
     # document 안에서 스스로 찾아 읽는 방식이라, 서버에서 미리 fetch해 <script> 태그로
     # 인라인하면 src가 없어 appkey를 못 읽고 조용히 깨진다(=LatLng 등 정의 안 됨).
     # 반드시 src가 있는 일반 <script> 태그로 로드해야 한다.
+    #
+    # 또한 로더는 실제 지도 라이브러리(main/*.js)를 불러올 때 자신이 실행 중인
+    # document의 location.protocol을 보고 http/https를 스스로 결정하는데,
+    # Streamlit components.html은 srcdoc iframe으로 렌더링되어 그 안에서는
+    # location이 페이지의 실제 https가 아니라 about:srcdoc으로 보여, 로더가
+    # http://로 라이브러리를 요청하다가 HTTPS 페이지의 mixed-content 차단에
+    # 걸려 kakao.maps.LatLng 등이 끝내 정의되지 않는 문제가 있었다. 로더가
+    # <head>에 스크립트를 주입하는 지점(appendChild/document.write)을 가로채
+    # http:// 를 https:// 로 강제 교정해서 우회한다.
+    https_shim = """
+    <script>
+    (function(){
+      var head = document.head;
+      var origAppend = head.appendChild.bind(head);
+      head.appendChild = function(node){
+        try {
+          if (node && node.tagName === 'SCRIPT' && node.src && node.src.indexOf('http://') === 0) {
+            node.src = node.src.replace('http://', 'https://');
+          }
+        } catch(e) {}
+        return origAppend(node);
+      };
+      var origWrite = document.write.bind(document);
+      document.write = function(html){
+        if (typeof html === 'string') { html = html.replace(/http:\\/\\//g, 'https://'); }
+        return origWrite(html);
+      };
+    })();
+    </script>
+    """
     sdk_loader = (
+        https_shim +
         '<script src="https://dapi.kakao.com/v2/maps/sdk.js?'
         f'appkey={urllib.parse.quote(key)}&autoload=false" '
         'onload="initKakaoMap()" onerror="handleKakaoMapLoadError()"></script>'
