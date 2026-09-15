@@ -395,6 +395,7 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
         function showListMarkers(selectedProvince, fitToBounds){{
           var bounds=new kakao.maps.LatLngBounds();
           var shown=0;
+          var singlePos=null;
           var selected=[];
           clearListOverlays();
           markerItems.forEach(function(item){{item.marker.setMap(null);}});
@@ -403,6 +404,7 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
             if(visible){{
               selected.push(item);
               bounds.extend(item.position);
+              singlePos=item.position;
               shown++;
             }}
           }});
@@ -428,7 +430,8 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
               overlay.setMap(map);
             }});
           }}
-          if(fitToBounds&&shown>0){{map.setBounds(bounds,60);}}
+          if(fitToBounds&&shown===1){{map.setCenter(singlePos);map.setLevel(6);}}
+          else if(fitToBounds&&shown>1){{map.setBounds(bounds,60);}}
         }}
         var provinceOverlays=[];
         function hideProvinceOverlays(){{
@@ -487,9 +490,12 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
     groups[prov].lng+=lng;
   }});
   var provinceBounds=new kakao.maps.LatLngBounds();
-  Object.keys(groups).forEach(function(name){{
+  var provinceNames=Object.keys(groups);
+  var singleProvincePos=null;
+  provinceNames.forEach(function(name){{
     var g=groups[name];
     var pos=new kakao.maps.LatLng(g.lat/g.count,g.lng/g.count);
+    singleProvincePos=pos;
     var el=document.createElement('div');
     el.className='prov-wrap';
     el.innerHTML='<div class="prov-bubble">'+formatCount(g.count)+'</div><div class="prov-label">'+name+'</div>';
@@ -504,7 +510,8 @@ def build_map_html(places: list[dict], key: str, course_places: list[dict] = Non
     overlay.setMap(map);
     provinceBounds.extend(pos);
   }});
-  if(provinceOverlays.length>0){{map.setBounds(provinceBounds,80);}}
+  if(provinceNames.length===1){{map.setCenter(singleProvincePos);map.setLevel(9);}}
+  else if(provinceOverlays.length>0){{map.setBounds(provinceBounds,80);}}
 }}
       }});
     }}catch(e){{
@@ -765,6 +772,11 @@ with st.sidebar:
         if sel_signgu_name != "전체":
             sel_signgu_code = next((s["code"] for s in signgu_list if s["name"] == sel_signgu_name), None)
 
+    sel_keyword = st.text_input(
+        "장소명 검색", key="sel_keyword", placeholder="예: 북촌한옥마을",
+        help="현재 조회된 장소 중 이름에 포함된 장소만 찾아줘요.",
+    )
+
     all_cats = COURSE_ORDER
     sel_cats = st.multiselect("카테고리", all_cats, key="sel_cats")
     sel_accompany = st.multiselect(
@@ -793,7 +805,7 @@ with st.sidebar:
                 st.session_state.nearby_radius = _nearby_radius
         if st.session_state.nearby_active:
             st.caption(f"📍 현재 위치 기준 반경 {st.session_state.get('nearby_radius', 2000)}m 내 검색 중")
-            if st.button("❌ 내 위치 검색 해제", use_container_width=True):
+            if st.button("❌ 내 위치 검색 해제", width="stretch"):
                 st.session_state.nearby_active = False
                 st.session_state.nearby_x = None
                 st.session_state.nearby_y = None
@@ -801,6 +813,7 @@ with st.sidebar:
     def _reset_filters():
         st.session_state["sel_cats"] = []
         st.session_state["sel_accompany"] = []
+        st.session_state["sel_keyword"] = ""
         st.session_state.course_cards      = []
         st.session_state.course_ai_text    = ""
         st.session_state.course_map_places = []
@@ -809,7 +822,7 @@ with st.sidebar:
         st.session_state.nearby_active     = False
         st.session_state.nearby_x          = None
         st.session_state.nearby_y          = None
-    st.button("🔄 필터 초기화", on_click=_reset_filters, use_container_width=True, type="secondary")
+    st.button("🔄 필터 초기화", on_click=_reset_filters, width="stretch", type="secondary")
 
     st.divider()
     st.header("🌤️ 날씨")
@@ -860,7 +873,7 @@ with st.sidebar:
     use_ai    = st.toggle("🤖 AI 코스 추천 사용",
                           value=bool(OPENROUTER_API_KEY), disabled=not bool(OPENROUTER_API_KEY),
                           help="OPENROUTER_API_KEY가 없으면 규칙 기반으로 추천됩니다.")
-    do_course = st.button("✨ 코스 추천", type="primary", use_container_width=True)
+    do_course = st.button("✨ 코스 추천", type="primary", width="stretch")
 
 # ── 데이터 조회 (실시간 OpenAPI) ──────────────────────────────────
 content_type_ids = tuple(
@@ -909,9 +922,11 @@ if sel_cats:
     df = [p for p in df if p["content_type_name"] in sel_cats]
 if sel_accompany:
     df = [p for p in df if p.get("accompany_scope", "정보없음") in sel_accompany]
+if sel_keyword.strip():
+    df = [p for p in df if sel_keyword.strip() in p["title"]]
 
 display_name = dog_name.strip() if dog_name.strip() else "반려견"
-filters_active = bool(sel_cats)
+filters_active = bool(sel_cats) or bool(sel_keyword.strip())
 
 # ── 코스 추천 처리 ─────────────────────────────────────────────────
 if do_course:
@@ -1099,7 +1114,7 @@ if recommendation_cards:
               {links_row}
             </div>""", unsafe_allow_html=True)
             if NOTION_API_KEY and NOTION_FEEDBACK_DB_ID:
-                with st.popover("🚩 정보 제보", use_container_width=True):
+                with st.popover("🚩 정보 제보", width="stretch"):
                     st.caption(f"'{p['title']}'에 대해 제보해 주세요")
                     issue_type = st.selectbox(
                         "어떤 점이 다른가요?",
@@ -1133,7 +1148,7 @@ with st.expander("📋 전체 장소 목록 보기 (한국관광공사 OpenAPI �
                 "content_type_name": "카테고리", "dog_size_category": "견종크기",
                 "acmpyTypeCd": "동반형태", "addr1": "주소",
             }),
-            use_container_width=True,
+            width="stretch",
             height=320,
             column_config={
                 "장소명":  st.column_config.TextColumn("🏠 장소명",   width="medium"),
