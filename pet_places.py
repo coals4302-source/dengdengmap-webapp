@@ -49,28 +49,67 @@ _INTRO_FIELD_MAP = {
 }
 
 
+_ALL_BREED_PAT = re.compile(r'전견종|전견동|모든견종|견종무관|견종제한없음|제한없음|전종')
+# '맹견 및 대형견 제외', '대형견 불가'처럼 특정 크기를 빼는 표현.
+# 크기별로 따로 찾는다 — 하나의 정규식으로 훑으면 '맹견 및 대형견 제외'에서
+# 앞의 '맹견'만 잡히고 그 안에 겹쳐 있는 '대형'을 놓친다.
+_EXCL_SUFFIX = r'[^,./·]{0,8}?(?:제외|불가|금지|안됨|입장제한|출입제한)'
+
+
+def _excluded_sizes(t: str) -> set[str]:
+    return {s for s in ("대형", "중형", "소형") if re.search(s + _EXCL_SUFFIX, t)}
+
+
+# '9kg 이하 동반 가능'처럼 체중 상한이 적힌 표현
+_WEIGHT_PAT = re.compile(r'(\d+(?:\.\d+)?)kg(?:이하|미만)')
+
+
 def classify_dog_size(acmpy_psbl_cpam: str) -> str:
     """acmpyPsblCpam(동반가능동물) 자유서술 텍스트를 견종 크기 구간으로 정규화.
 
     KTO OpenAPI는 이 항목을 코드가 아닌 자유 텍스트로 제공하므로,
     '모호한 반려동물 출입 조건' 문제(지정과제 6) 해결을 위해 댕댕맵이
     직접 정규화한다.
+
+    주의: '맹견 및 대형견 제외 동반 가능'처럼 특정 크기를 빼는 표현을
+    놓치면 대형견 보호자에게 입장 가능하다고 잘못 안내하게 된다.
+    이는 이 서비스가 막으려는 헛걸음을 오히려 만드는 것이므로,
+    제외 표현을 크기 판정보다 먼저 확인한다.
     """
     t = (acmpy_psbl_cpam or "").replace(" ", "")
     if not t:
         return "정보없음"
-    if any(k in t for k in ["전견종", "모든견종", "견종무관", "제한없음", "전종"]):
-        return "전견종"
-    has_small = "소형" in t
-    has_mid = "중형" in t
-    has_large = "대형" in t
-    if has_large and not ("불가" in t and t.index("대형") < t.index("불가")):
-        return "전견종"
-    if has_small and has_mid:
-        return "소형/중형견"
-    if has_mid:
+
+    excluded = _excluded_sizes(t)
+
+    # 1) 체중 상한이 가장 구체적인 정보이므로 우선한다.
+    w = _WEIGHT_PAT.search(t)
+    if w:
+        kg = float(w.group(1))
+        if kg <= 10:
+            return "소형견"
+        return "중형견이하" if kg <= 25 else "전견종"
+
+    # 2) 특정 크기를 제외한 경우. '전 견종'이라고 적혀 있어도
+    #    대형견을 따로 뺐다면 전견종으로 보면 안 된다.
+    if "대형" in excluded:
         return "중형견이하"
-    if has_small:
+    if "중형" in excluded:
+        return "소형견"
+
+    # 3) '전 견종' 류 표현 (오타 '전 견동' 포함).
+    #    맹견 제한은 크기 구간이 아니라 견종 제한이므로 여기서 걸러내지 않고
+    #    화면의 '필요사항'(acmpyNeedMtr)으로 따로 안내한다.
+    if _ALL_BREED_PAT.search(t):
+        return "전견종"
+
+    if "대형" in t:
+        return "전견종"
+    if "소형" in t and "중형" in t:
+        return "소형/중형견"
+    if "중형" in t:
+        return "중형견이하"
+    if "소형" in t:
         return "소형견"
     return "정보없음"
 
