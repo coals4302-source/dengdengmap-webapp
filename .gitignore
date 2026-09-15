@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .streamlit/secrets.toml
 *.mp4
+*.pptx
+dengdengmap_sample_data.csv
+댕댕맵.png
