@@ -882,7 +882,10 @@ try:
             raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
+    if st.button("🔄 다시 시도", key="retry_fetch_places"):
+        st.cache_data.clear()
+        st.rerun()
     places = []
 
 _region_name_by_code = {r["code"]: r["name"] for r in regions}

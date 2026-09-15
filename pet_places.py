@@ -121,13 +121,15 @@ def fetch_places(service_key: str, regn_cd: str | None, signgu_cd: str | None,
     """지역·카테고리로 좁힌 반려동물 동반여행 장소 목록을 실시간으로 조회한다."""
     types = content_type_ids or tuple(CONTENT_TYPES.keys())
     places, seen = [], set()
+    last_error = None
     for ctid in types:
         try:
             items, _total = api.area_based_list(
                 service_key, l_dong_regn_cd=regn_cd, l_dong_signgu_cd=signgu_cd,
                 content_type_id=ctid, num_of_rows=min(max_rows, 100),
             )
-        except api.KtoApiError:
+        except api.KtoApiError as e:
+            last_error = e
             continue
         for it in items:
             cid = it.get("contentid")
@@ -148,6 +150,10 @@ def fetch_places(service_key: str, regn_cd: str | None, signgu_cd: str | None,
             })
         if len(places) >= max_rows:
             break
+    if not places and last_error is not None:
+        # 모든 카테고리 호출이 실패한 경우: "결과 0건"이 아니라 API 장애이므로
+        # 빈 리스트를 그대로 캐싱하지 않고 에러를 올려 앱이 재시도 UI를 보여주게 한다.
+        raise last_error
     return places[:max_rows]
 
 
@@ -157,13 +163,15 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
     """브라우저 GPS 좌표 기준 반경 내 반려동물 동반여행 장소를 실시간으로 조회한다 (locationBasedList2)."""
     types = content_type_ids or tuple(CONTENT_TYPES.keys())
     places, seen = [], set()
+    last_error = None
     for ctid in types:
         try:
             items, _total = api.location_based_list(
                 service_key, map_x=map_x, map_y=map_y, radius=radius,
                 content_type_id=ctid, num_of_rows=min(max_rows, 100),
             )
-        except api.KtoApiError:
+        except api.KtoApiError as e:
+            last_error = e
             continue
         for it in items:
             cid = it.get("contentid")
@@ -185,6 +193,8 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
             })
         if len(places) >= max_rows:
             break
+    if not places and last_error is not None:
+        raise last_error
     places.sort(key=lambda p: p.get("dist") if p.get("dist") is not None else 1e18)
     return places[:max_rows]
 
