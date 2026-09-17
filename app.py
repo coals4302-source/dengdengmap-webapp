@@ -1151,6 +1151,7 @@ if recommendation_cards:
                     issue_detail = st.text_area("상세 내용 (선택)", key=f"issue_detail_{i}", height=80)
                     if st.button("제출", key=f"issue_submit_{i}", type="primary"):
                         if submit_feedback(p["title"], issue_type, issue_detail, map_link):
+                            get_report_counts.clear()  # 방금 제보가 카드 배지에 바로 반영되도록
                             st.success("제보 감사합니다! 확인 후 반영할게요.")
                         else:
                             st.error("제출에 실패했습니다. 잠시 후 다시 시도해 주세요.")
