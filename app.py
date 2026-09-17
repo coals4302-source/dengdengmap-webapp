@@ -542,9 +542,12 @@ def parse_checklist(need_mtr: str, etc_info: str) -> list[str]:
 
 
 # ── 정보 제보 (자체 폼 → Supabase 데이터베이스 자동 적재) ──────────────
-def submit_feedback(title: str, issue_type: str, detail: str, map_link: str) -> bool:
+def submit_feedback(content_id: str | None, title: str, issue_type: str, detail: str, map_link: str) -> bool:
     """카드의 제보 폼 제출 내용을 Supabase reports 테이블에 새 행으로 저장한다.
-    구글폼 대신 앱 안에서 바로 수집하고, 앱이 다시 조회해 카드에 경고 배지로 보여준다."""
+    구글폼 대신 앱 안에서 바로 수집하고, 앱이 다시 조회해 카드에 경고 배지로 보여준다.
+
+    content_id(KTO contentid)로 장소를 식별한다 — 이름만으로 연결하면 이름이 같은
+    다른 지점(체인점 등)에도 배지가 잘못 붙기 때문이다."""
     if not SUPABASE_URL or not SUPABASE_ANON_KEY:
         return False
     try:
@@ -556,6 +559,7 @@ def submit_feedback(title: str, issue_type: str, detail: str, map_link: str) -> 
                 "Content-Type": "application/json",
             },
             json={
+                "content_id": content_id,
                 "place_title": (title or "정보없음")[:200],
                 "issue_type": issue_type,
                 "detail": (detail or "")[:1900],
@@ -569,23 +573,23 @@ def submit_feedback(title: str, issue_type: str, detail: str, map_link: str) -> 
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def get_report_counts(titles: tuple[str, ...]) -> dict[str, int]:
-    """화면에 보이는 장소들 중 미확인 제보가 있는 장소의 건수를 조회한다."""
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY or not titles:
+def get_report_counts(content_ids: tuple[str, ...]) -> dict[str, int]:
+    """화면에 보이는 장소들 중 미확인 제보가 있는 장소의 건수를 content_id 기준으로 조회한다."""
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY or not content_ids:
         return {}
     try:
-        quoted = ",".join('"' + t.replace('"', '') + '"' for t in titles)
+        quoted = ",".join('"' + c.replace('"', '') + '"' for c in content_ids)
         resp = requests.get(
             f"{SUPABASE_URL}/rest/v1/reports",
             headers={"apikey": SUPABASE_ANON_KEY, "Authorization": f"Bearer {SUPABASE_ANON_KEY}"},
-            params={"place_title": f"in.({quoted})", "status": "eq.미확인", "select": "place_title"},
+            params={"content_id": f"in.({quoted})", "status": "eq.미확인", "select": "content_id"},
             timeout=10,
         )
         if resp.status_code != 200:
             return {}
         counts: dict[str, int] = {}
         for row in resp.json():
-            counts[row["place_title"]] = counts.get(row["place_title"], 0) + 1
+            counts[row["content_id"]] = counts.get(row["content_id"], 0) + 1
         return counts
     except requests.exceptions.RequestException:
         return {}
@@ -600,6 +604,7 @@ def recommend_course(places: list[dict]) -> list[dict]:
     def _course_item(place, cat=None):
         return {
             "cat": cat or place["content_type_name"], "title": place["title"],
+            "content_id": place.get("contentid"),
             "addr": place["addr1"], "prov": place.get("province", ""),
             "size": place["dog_size_category"], "info": place.get("acmpyTypeCd", "정보없음"),
             "mapx": place.get("mapx"), "mapy": place.get("mapy"),
@@ -698,6 +703,7 @@ def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
         if row is not None:
             result.append({
                 "cat": row.get("content_type_name", "기타"), "title": row["title"],
+                "content_id": row.get("contentid"),
                 "addr": row.get("addr1", "정보없음"), "prov": row.get("province", ""),
                 "size": row.get("dog_size_category", "정보없음"),
                 "info": row.get("acmpyTypeCd", "정보없음"),
@@ -708,7 +714,7 @@ def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
             })
         else:
             result.append({
-                "cat": "기타", "title": title, "addr": "정보없음", "prov": "",
+                "cat": "기타", "title": title, "content_id": None, "addr": "정보없음", "prov": "",
                 "size": "정보없음", "info": "정보없음",
                 "mapx": None, "mapy": None, "homepage": "정보없음", "tel": "정보없음",
                 "need_mtr": "정보없음", "etc_info": "정보없음",
@@ -723,7 +729,8 @@ def build_filter_map_picks(places: list[dict], limit: int = 4) -> list[dict]:
     picks = sorted(places, key=lambda p: (rank.get(p["content_type_name"], len(COURSE_ORDER)), p["title"]))[:limit]
     return [
         {
-            "title": p["title"], "cat": p["content_type_name"], "addr": p.get("addr1", "정보없음"),
+            "title": p["title"], "content_id": p.get("contentid"),
+            "cat": p["content_type_name"], "addr": p.get("addr1", "정보없음"),
             "prov": p.get("province", ""), "size": p["dog_size_category"], "info": p.get("acmpyTypeCd", "정보없음"),
             "mapx": p["mapx"], "mapy": p["mapy"], "homepage": p.get("homepage", "정보없음"),
             "tel": p.get("tel", "정보없음"),
@@ -966,12 +973,14 @@ if do_course:
                         _weather_ctx += " → 실내 위주 코스 권장"
                     elif float(_tmp) >= 28:
                         _weather_ctx += " → 그늘·실내 장소 우선 권장"
+            _ai_failed = False
             try:
                 ai_items = ai_recommend_course(display_name, dog_size, df, _weather_ctx)
                 course   = enrich_ai_course(ai_items, df)
             except Exception as e:
-                course = []
-                st.sidebar.error(f"AI 추천 오류: {e}")
+                _ai_failed = True
+                course = recommend_course(df)
+                st.sidebar.warning(f"AI 추천이 일시적으로 응답하지 않아 규칙 기반 추천으로 대신 안내할게요. ({e})")
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
             {"title": p["title"], "mapx": p["mapx"], "mapy": p["mapy"]}
@@ -979,7 +988,7 @@ if do_course:
         ]
         st.session_state.course_ai_text    = ""
         st.session_state.course_name       = display_name
-        st.session_state.course_is_ai      = True
+        st.session_state.course_is_ai      = not _ai_failed
     else:
         course = recommend_course(df)
         st.session_state.course_cards      = course
@@ -1067,7 +1076,9 @@ if recommendation_cards:
       </span>
     </div>""", unsafe_allow_html=True)
 
-    _report_counts = get_report_counts(tuple(p["title"] for p in recommendation_cards))
+    _report_counts = get_report_counts(tuple(
+        p["content_id"] for p in recommendation_cards if p.get("content_id")
+    ))
     cols = st.columns(min(4, len(recommendation_cards)))
     for i, p in enumerate(recommendation_cards):
         col = cols[i % len(cols)]
@@ -1104,7 +1115,7 @@ if recommendation_cards:
             'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
             '⚠️ 동반 가능 표시는 참고용 · 위생기준 충족 여부는 방문 전 확인</div>'
         ) if p.get("cat") in FOOD_LAW_CATS else ""
-        _rc = _report_counts.get(p["title"], 0)
+        _rc = _report_counts.get(p.get("content_id"), 0)
         report_badge = (
             f'<div style="margin-top:7px;font-size:0.68rem;color:#B91C1C;background:#FEF2F2;'
             f'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
@@ -1150,7 +1161,7 @@ if recommendation_cards:
                     )
                     issue_detail = st.text_area("상세 내용 (선택)", key=f"issue_detail_{i}", height=80)
                     if st.button("제출", key=f"issue_submit_{i}", type="primary"):
-                        if submit_feedback(p["title"], issue_type, issue_detail, map_link):
+                        if submit_feedback(p.get("content_id"), p["title"], issue_type, issue_detail, map_link):
                             get_report_counts.clear()  # 방금 제보가 카드 배지에 바로 반영되도록
                             st.success("제보 감사합니다! 확인 후 반영할게요.")
                         else:
