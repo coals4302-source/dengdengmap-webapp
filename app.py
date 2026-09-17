@@ -4,6 +4,7 @@ import difflib
 import json
 import os
 import re
+import html
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -73,6 +74,18 @@ iframe[src*="streamlit_geolocation"] {
     width: 32px !important;
     height: 30px !important;
 }
+/* 추천 카드: 같은 행의 카드 높이를 맞추고, 링크 줄을 카드 하단에 정렬 */
+.st-key-dd_course_cards [data-testid="stColumn"] > [data-testid="stVerticalBlock"] { height: 100%; }
+.st-key-dd_course_cards [data-testid="stElementContainer"]:has(.dd-card),
+.st-key-dd_course_cards [data-testid="stElementContainer"]:has(.dd-card) [data-testid="stMarkdown"],
+.st-key-dd_course_cards [data-testid="stElementContainer"]:has(.dd-card) [data-testid="stMarkdown"] > div,
+.st-key-dd_course_cards [data-testid="stElementContainer"]:has(.dd-card) [data-testid="stMarkdownContainer"] {
+    flex: 1 1 auto; display: flex; flex-direction: column; align-items: stretch;
+}
+.dd-card { flex: 1 1 auto; display: flex; flex-direction: column; align-items: flex-start;
+           word-break: keep-all; overflow-wrap: break-word; }
+.dd-card > * { max-width: 100%; }
+.dd-card .dd-clamp { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 </style>""", unsafe_allow_html=True)
 
 # ── 상수 ────────────────────────────────────────────────────────────
@@ -1079,14 +1092,18 @@ if recommendation_cards:
     _report_counts = get_report_counts(tuple(
         p["content_id"] for p in recommendation_cards if p.get("content_id")
     ))
-    cols = st.columns(min(4, len(recommendation_cards)))
+    _per_row = min(4, len(recommendation_cards))
+    _cards_box = st.container(key="dd_course_cards")
     for i, p in enumerate(recommendation_cards):
-        col = cols[i % len(cols)]
+        if i % _per_row == 0:
+            with _cards_box:
+                cols = st.columns(_per_row)
+        col = cols[i % _per_row]
         cs = CARD_STYLES[i % len(CARD_STYLES)]
-        addr_short   = p["addr"][:35] + ("…" if len(p["addr"]) > 35 else "")
         reason_text  = p.get("reason") or (p["info"] if p["info"] != "정보없음" else "")
         info_line    = (f'<div style="font-size:0.72rem;color:#666;margin-top:6px;line-height:1.5;'
-                        f'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">'
+                        f'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden" '
+                        f'title="{html.escape(reason_text)}">'
                         f'{reason_text}</div>') if reason_text else ""
         time_badge   = (f'<span style="background:#E8D5F5;color:#7B4F8A;padding:2px 8px;'
                         f'border-radius:10px;font-size:0.7rem;margin-left:4px">{p["time"]}</span>') \
@@ -1107,7 +1124,7 @@ if recommendation_cards:
         tel_btn  = (f'<a href="tel:{tel.replace(" ", "")}" '
                     f'style="{_ls}color:#DC2626;border:1px solid #FCA5A5">📞 전화문의</a>') \
                    if tel and tel not in ("정보없음", "nan") else ""
-        links_row = (f'<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
+        links_row = (f'<div style="margin-top:auto;padding-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
                      f'{tel_btn}{map_btn}{home_btn}</div>') \
                     if (tel_btn or map_btn or home_btn) else ""
         law_badge = (
@@ -1131,20 +1148,20 @@ if recommendation_cards:
         ) if checklist_items else ""
         with col:
             st.markdown(f"""
-            <div style="background:{cs['bg']};border:2px solid {cs['border']};
+            <div class="dd-card" style="background:{cs['bg']};border:2px solid {cs['border']};
                         border-radius:18px;padding:16px;min-height:158px">
               <div style="font-size:1.6rem;margin-bottom:6px">{cs['num']}</div>
-              <div style="font-weight:800;font-size:0.92rem;color:#333;margin-bottom:4px;line-height:1.3">
+              <div class="dd-clamp" style="font-weight:800;font-size:0.92rem;color:#333;margin-bottom:4px;line-height:1.3;-webkit-line-clamp:2">
                 {p['title']}
               </div>
-              <div style="font-size:0.74rem;color:#888;margin-bottom:9px;line-height:1.4">
-                📍 {addr_short}
+              <div class="dd-clamp" title="{html.escape(p['addr'])}" style="font-size:0.74rem;color:#888;margin-bottom:9px;line-height:1.4;-webkit-line-clamp:2">
+                📍 {p['addr']}
               </div>
-              <span style="background:{cs['border']};color:white;padding:2px 9px;
+              <div><span style="background:{cs['border']};color:white;padding:2px 9px;
                            border-radius:10px;font-size:0.7rem;font-weight:700">{p['cat']}</span>
               <span style="background:#EEE;color:#666;padding:2px 8px;
                            border-radius:10px;font-size:0.7rem;margin-left:4px">{p['size']}</span>
-              {time_badge}
+              {time_badge}</div>
               {info_line}
               {law_badge}
               {report_badge}
@@ -1168,7 +1185,7 @@ if recommendation_cards:
                             st.error("제출에 실패했습니다. 잠시 후 다시 시도해 주세요.")
 
     st.markdown(
-        '<div style="margin-top:10px;font-size:0.78rem;color:#999;text-align:center;line-height:1.6">'
+        '<div style="margin-top:10px;font-size:0.78rem;color:#999;text-align:center;line-height:1.6;word-break:keep-all">'
         '⚠️ 폐업했거나 공공데이터의 좌표 오류로 실제 위치와 다르게 표시되는 장소가 드물게 있을 수 있으니, 방문 전 반드시 링크와 상호명을 대조해 확인해 주세요.<br>'
         '⚠️ 음식점의 반려동물 동반 가능 여부는 공공데이터 기준이며, 식품위생법 시행규칙상 위생·안전기준 통과 여부와는 무관할 수 있습니다. 방문 전 매장에 꼭 확인해 주세요.'
         '</div>',
