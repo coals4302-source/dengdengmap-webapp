@@ -28,8 +28,8 @@ KMA_API_KEY       = _get_secret("KMA_API_KEY")
 DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
 OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
-NOTION_API_KEY        = _get_secret("NOTION_API_KEY")
-NOTION_FEEDBACK_DB_ID = _get_secret("NOTION_FEEDBACK_DB_ID")
+SUPABASE_URL      = _get_secret("SUPABASE_URL")
+SUPABASE_ANON_KEY = _get_secret("SUPABASE_ANON_KEY")
 
 st.set_page_config(page_title="🐾 댕댕맵", page_icon="🐾", layout="wide")
 
@@ -541,35 +541,54 @@ def parse_checklist(need_mtr: str, etc_info: str) -> list[str]:
     return items[:6]
 
 
-# ── 정보 제보 (자체 폼 → Notion 데이터베이스 자동 적재) ──────────────
+# ── 정보 제보 (자체 폼 → Supabase 데이터베이스 자동 적재) ──────────────
 def submit_feedback(title: str, issue_type: str, detail: str, map_link: str) -> bool:
-    """카드의 제보 폼 제출 내용을 Notion 데이터베이스에 새 행으로 저장한다.
-    구글폼 대신 앱 안에서 바로 수집해, 팀이 보는 Notion에 즉시 반영되게 한다."""
-    if not NOTION_API_KEY or not NOTION_FEEDBACK_DB_ID:
+    """카드의 제보 폼 제출 내용을 Supabase reports 테이블에 새 행으로 저장한다.
+    구글폼 대신 앱 안에서 바로 수집하고, 앱이 다시 조회해 카드에 경고 배지로 보여준다."""
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
         return False
-    properties = {
-        "장소명": {"title": [{"text": {"content": (title or "정보없음")[:200]}}]},
-        "문제유형": {"select": {"name": issue_type}},
-        "상세내용": {"rich_text": [{"text": {"content": (detail or "")[:1900]}}]},
-        "제출일시": {"date": {"start": datetime.now().isoformat()}},
-        "상태": {"select": {"name": "미확인"}},
-    }
-    if map_link:
-        properties["카카오맵링크"] = {"url": map_link}
     try:
         resp = requests.post(
-            "https://api.notion.com/v1/pages",
+            f"{SUPABASE_URL}/rest/v1/reports",
             headers={
-                "Authorization": f"Bearer {NOTION_API_KEY}",
-                "Notion-Version": "2022-06-28",
+                "apikey": SUPABASE_ANON_KEY,
+                "Authorization": f"Bearer {SUPABASE_ANON_KEY}",
                 "Content-Type": "application/json",
             },
-            json={"parent": {"database_id": NOTION_FEEDBACK_DB_ID}, "properties": properties},
+            json={
+                "place_title": (title or "정보없음")[:200],
+                "issue_type": issue_type,
+                "detail": (detail or "")[:1900],
+                "map_link": map_link or None,
+            },
             timeout=10,
         )
-        return resp.status_code == 200
+        return resp.status_code == 201
     except requests.exceptions.RequestException:
         return False
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_report_counts(titles: tuple[str, ...]) -> dict[str, int]:
+    """화면에 보이는 장소들 중 미확인 제보가 있는 장소의 건수를 조회한다."""
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY or not titles:
+        return {}
+    try:
+        quoted = ",".join('"' + t.replace('"', '') + '"' for t in titles)
+        resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/reports",
+            headers={"apikey": SUPABASE_ANON_KEY, "Authorization": f"Bearer {SUPABASE_ANON_KEY}"},
+            params={"place_title": f"in.({quoted})", "status": "eq.미확인", "select": "place_title"},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return {}
+        counts: dict[str, int] = {}
+        for row in resp.json():
+            counts[row["place_title"]] = counts.get(row["place_title"], 0) + 1
+        return counts
+    except requests.exceptions.RequestException:
+        return {}
 
 
 # ── 규칙 기반 코스 추천 ────────────────────────────────────────────
@@ -1048,6 +1067,7 @@ if recommendation_cards:
       </span>
     </div>""", unsafe_allow_html=True)
 
+    _report_counts = get_report_counts(tuple(p["title"] for p in recommendation_cards))
     cols = st.columns(min(4, len(recommendation_cards)))
     for i, p in enumerate(recommendation_cards):
         col = cols[i % len(cols)]
@@ -1084,6 +1104,12 @@ if recommendation_cards:
             'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
             '⚠️ 동반 가능 표시는 참고용 · 위생기준 충족 여부는 방문 전 확인</div>'
         ) if p.get("cat") in FOOD_LAW_CATS else ""
+        _rc = _report_counts.get(p["title"], 0)
+        report_badge = (
+            f'<div style="margin-top:7px;font-size:0.68rem;color:#B91C1C;background:#FEF2F2;'
+            f'border-radius:8px;padding:3px 8px;display:inline-block;line-height:1.4">'
+            f'🚩 최근 제보 {_rc}건 — 방문 전 확인 권장</div>'
+        ) if _rc > 0 else ""
         checklist_items = parse_checklist(p.get("need_mtr", "정보없음"), p.get("etc_info", "정보없음"))
         checklist_html = (
             '<details style="margin-top:7px;font-size:0.72rem;color:#555">'
@@ -1110,10 +1136,11 @@ if recommendation_cards:
               {time_badge}
               {info_line}
               {law_badge}
+              {report_badge}
               {checklist_html}
               {links_row}
             </div>""", unsafe_allow_html=True)
-            if NOTION_API_KEY and NOTION_FEEDBACK_DB_ID:
+            if SUPABASE_URL and SUPABASE_ANON_KEY:
                 with st.popover("🚩 정보 제보", width="stretch"):
                     st.caption(f"'{p['title']}'에 대해 제보해 주세요")
                     issue_type = st.selectbox(
