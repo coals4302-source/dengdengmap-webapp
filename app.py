@@ -839,14 +839,14 @@ for _k, _v in [("course_cards", []), ("course_ai_text", ""),
         st.session_state[_k] = _v
 
 if not DATA_API_KEY:
-    st.error("⚠️ .env 파일에 DATA_API_KEY(관광 OpenAPI 인증키)를 추가해주세요.")
+    st.error("⚠️ .env 파일에 DATA_API_KEY(장소 조회용 인증키)를 추가해주세요.")
     st.stop()
 
 try:
     _regions_preload = pp.get_regions(DATA_API_KEY)
 except api.KtoApiError as e:
     _log_err("regions", e)
-    st.error("⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.")
+    st.error("⚠️ 장소 정보 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.")
     if st.button("🔄 다시 시도"):
         st.cache_data.clear()
         st.rerun()
@@ -1000,7 +1000,7 @@ content_type_ids = tuple(c for c in content_type_ids if c)
 nearby_mode = st.session_state.nearby_active and st.session_state.nearby_x is not None
 
 try:
-    with st.spinner("🐾 공공 관광 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
+    with st.spinner("🐾 장소를 불러오는 중..."):
         if nearby_mode:
             raw_places = pp.fetch_nearby(
                 DATA_API_KEY, st.session_state.nearby_x, st.session_state.nearby_y,
@@ -1011,7 +1011,7 @@ try:
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
     _log_err("places", e)
-    st.error("⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+    st.error("⚠️ 장소 정보 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.")
     if st.button("🔄 다시 시도", key="retry_fetch_places"):
         st.cache_data.clear()
         st.rerun()
@@ -1112,10 +1112,6 @@ st.markdown("""
   </div>
   <div style="color:#C06080;font-size:0.9rem;margin-top:6px;font-weight:600;letter-spacing:0.3px">
     전국 반려견 동반 관광 맞춤 추천 플랫폼
-  </div>
-  <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
-              border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
-    🏛️ 공공 관광 OpenAPI 실시간 연동
   </div>
 </div>""", unsafe_allow_html=True)
 
@@ -1292,7 +1288,7 @@ if recommendation_cards:
     )
 
 # ── 전체 장소 목록 ──────────────────────────────────────────────────
-with st.expander("📋 전체 장소 목록 보기 (공공 관광 OpenAPI 실시간 조회 결과)"):
+with st.expander("📋 전체 장소 목록 보기"):
     if len(df) > 0:
         import pandas as pd
         show_df = pd.DataFrame(df)[["title", "province", "gu_name", "content_type_name",
