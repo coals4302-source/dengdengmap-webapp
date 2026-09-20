@@ -26,7 +26,7 @@ def _get_secret(key: str, default: str = "") -> str:
 
 KAKAO_JS_KEY      = _get_secret("KAKAO_JS_KEY")
 KMA_API_KEY       = _get_secret("KMA_API_KEY")
-DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
+DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 반려동물 동반여행 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
 OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
 SUPABASE_URL      = _get_secret("SUPABASE_URL")
@@ -761,13 +761,13 @@ for _k, _v in [("course_cards", []), ("course_ai_text", ""),
         st.session_state[_k] = _v
 
 if not DATA_API_KEY:
-    st.error("⚠️ .env 파일에 DATA_API_KEY(한국관광공사 OpenAPI 인증키)를 추가해주세요.")
+    st.error("⚠️ .env 파일에 DATA_API_KEY(관광 OpenAPI 인증키)를 추가해주세요.")
     st.stop()
 
 try:
     _regions_preload = pp.get_regions(DATA_API_KEY)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
     if st.button("🔄 다시 시도"):
         st.cache_data.clear()
         st.rerun()
@@ -924,7 +924,7 @@ content_type_ids = tuple(c for c in content_type_ids if c)
 nearby_mode = st.session_state.nearby_active and st.session_state.nearby_x is not None
 
 try:
-    with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
+    with st.spinner("🐾 공공 관광 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
         if nearby_mode:
             raw_places = pp.fetch_nearby(
                 DATA_API_KEY, st.session_state.nearby_x, st.session_state.nearby_y,
@@ -934,7 +934,7 @@ try:
             raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
+    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
     if st.button("🔄 다시 시도", key="retry_fetch_places"):
         st.cache_data.clear()
         st.rerun()
@@ -964,6 +964,10 @@ if sel_accompany:
 if sel_keyword.strip():
     df = [p for p in df if sel_keyword.strip() in p["title"]]
 
+# 코스 추천 후보: 관광열차처럼 여러 지역을 가로지르는 노선 상품은 뺀다.
+# 지도와 전체 목록(df)에는 그대로 두고, 코스로 묶어 안내할 때만 제외한다.
+course_df = [p for p in df if not pp.is_course_unfit(p)]
+
 display_name = dog_name.strip() if dog_name.strip() else "반려견"
 filters_active = bool(sel_cats) or bool(sel_keyword.strip())
 
@@ -971,6 +975,12 @@ filters_active = bool(sel_cats) or bool(sel_keyword.strip())
 if do_course:
     if len(df) == 0:
         st.sidebar.warning("조건에 맞는 장소가 없습니다.")
+    elif len(course_df) == 0:
+        st.sidebar.warning(
+            "코스로 안내할 만한 장소가 없습니다. "
+            "관광열차처럼 여러 지역을 가로질러 이동하는 상품은 코스 추천에서 제외하고 있어요. "
+            "(지도와 전체 장소 목록에서는 그대로 보실 수 있어요.)"
+        )
     elif use_ai:
         with st.spinner(f"🤖 댕댕맵이 {display_name}를 위한 코스를 추천 중... 잠시만 기다려 주세요!"):
             _weather_ctx = ""
@@ -988,11 +998,11 @@ if do_course:
                         _weather_ctx += " → 그늘·실내 장소 우선 권장"
             _ai_failed = False
             try:
-                ai_items = ai_recommend_course(display_name, dog_size, df, _weather_ctx)
+                ai_items = ai_recommend_course(display_name, dog_size, course_df, _weather_ctx)
                 course   = enrich_ai_course(ai_items, df)
             except Exception as e:
                 _ai_failed = True
-                course = recommend_course(df)
+                course = recommend_course(course_df)
                 st.sidebar.warning(f"AI 추천이 일시적으로 응답하지 않아 규칙 기반 추천으로 대신 안내할게요. ({e})")
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
@@ -1003,7 +1013,7 @@ if do_course:
         st.session_state.course_name       = display_name
         st.session_state.course_is_ai      = not _ai_failed
     else:
-        course = recommend_course(df)
+        course = recommend_course(course_df)
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
             {"title": p["title"], "mapx": p["mapx"], "mapy": p["mapy"]}
@@ -1027,7 +1037,7 @@ st.markdown("""
   </div>
   <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
               border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
-    🏛️ 한국관광공사 공식 데이터 실시간 연동
+    🏛️ 공공 관광 OpenAPI 실시간 연동
   </div>
 </div>""", unsafe_allow_html=True)
 
@@ -1061,7 +1071,7 @@ filter_map_picks = []
 if not KAKAO_JS_KEY:
     st.warning("⚠️ .env 파일에 KAKAO_JS_KEY를 추가해주세요.")
 else:
-    filter_map_picks = build_filter_map_picks(df) if filters_active else []
+    filter_map_picks = build_filter_map_picks(course_df) if filters_active else []
     map_focus_places = (
         st.session_state.course_map_places
         if st.session_state.course_map_places
@@ -1204,7 +1214,7 @@ if recommendation_cards:
     )
 
 # ── 전체 장소 목록 ──────────────────────────────────────────────────
-with st.expander("📋 전체 장소 목록 보기 (한국관광공사 OpenAPI 실시간 조회 결과)"):
+with st.expander("📋 전체 장소 목록 보기 (공공 관광 OpenAPI 실시간 조회 결과)"):
     if len(df) > 0:
         import pandas as pd
         show_df = pd.DataFrame(df)[["title", "province", "gu_name", "content_type_name",

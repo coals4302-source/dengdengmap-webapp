@@ -22,7 +22,7 @@ class KtoApiError(Exception):
 
 def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> dict:
     if not service_key:
-        raise KtoApiError("한국관광공사 OpenAPI 인증키(DATA_API_KEY)가 설정되지 않았습니다.")
+        raise KtoApiError("관광 OpenAPI 인증키(DATA_API_KEY)가 설정되지 않았습니다.")
     req_params = {
         "serviceKey": service_key,
         "MobileOS": "ETC",
@@ -34,7 +34,7 @@ def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> d
         resp = requests.get(f"{BASE_URL}/{operation}", params=req_params, timeout=timeout)
         resp.raise_for_status()
     except requests.exceptions.RequestException as e:
-        raise KtoApiError(f"[{operation}] 한국관광공사 서버 연결에 실패했습니다: {e}") from e
+        raise KtoApiError(f"[{operation}] 관광 OpenAPI 서버 연결에 실패했습니다: {e}") from e
     try:
         data = resp.json()
     except ValueError as e:
