@@ -964,7 +964,7 @@ if sel_accompany:
 if sel_keyword.strip():
     df = [p for p in df if sel_keyword.strip() in p["title"]]
 
-# 코스 추천 후보: 관광열차·유람선처럼 타고 이동하는 상품은 뺀다.
+# 코스 추천 후보: 관광열차처럼 여러 지역을 가로지르는 노선 상품은 뺀다.
 # 지도와 전체 목록(df)에는 그대로 두고, 코스로 묶어 안내할 때만 제외한다.
 course_df = [p for p in df if not pp.is_course_unfit(p)]
 
@@ -978,7 +978,7 @@ if do_course:
     elif len(course_df) == 0:
         st.sidebar.warning(
             "코스로 안내할 만한 장소가 없습니다. "
-            "관광열차·유람선처럼 타고 이동하는 상품은 코스 추천에서 제외하고 있어요. "
+            "관광열차처럼 여러 지역을 가로질러 이동하는 상품은 코스 추천에서 제외하고 있어요. "
             "(지도와 전체 장소 목록에서는 그대로 보실 수 있어요.)"
         )
     elif use_ai:
