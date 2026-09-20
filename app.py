@@ -5,6 +5,7 @@ import json
 import os
 import re
 import html
+import time
 import urllib.parse
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -28,7 +29,15 @@ KAKAO_JS_KEY      = _get_secret("KAKAO_JS_KEY")
 KMA_API_KEY       = _get_secret("KMA_API_KEY")
 DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 반려동물 동반여행 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
-OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
+# 순서대로 시도할 모델. OPENROUTER_MODEL(쉼표로 여러 개 가능)을 먼저, 그다음 아래 무료 모델을 이어서 쓴다.
+_DEFAULT_AI_MODELS = [
+    "nvidia/nemotron-3-super-120b-a12b:free",
+    "poolside/laguna-s-2.1:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+]
+_user_models = [m.strip() for m in str(_get_secret("OPENROUTER_MODEL", "")).split(",") if m.strip()]
+OPENROUTER_MODELS = _user_models + [m for m in _DEFAULT_AI_MODELS if m not in _user_models]
+AI_TIME_BUDGET_SEC = 70   # 이 시간 안에 성공 못 하면 규칙 기반 추천으로 전환
 SUPABASE_URL      = _get_secret("SUPABASE_URL")
 SUPABASE_ANON_KEY = _get_secret("SUPABASE_ANON_KEY")
 
@@ -681,6 +690,26 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
         f"반드시 아래 JSON 배열 형식으로만 응답하세요 (JSON 외 텍스트 없음, 항목 수 정확히 {n_courses}개):\n"
         f'[\n{example_items}\n]'
     )
+    # 무료 모델은 자주 거절(429)하거나 빈/깨진 응답을 주므로, 순서대로 시도해 성공하는 첫 결과를 쓴다.
+    titles = {p["title"] for p in sample}
+    started = time.monotonic()
+    last_err: Exception | None = None
+    for model in OPENROUTER_MODELS:
+        remaining = AI_TIME_BUDGET_SEC - (time.monotonic() - started)
+        if remaining < 5:
+            break
+        try:
+            items = _call_openrouter(model, prompt, timeout=min(30, remaining))
+            if sum(1 for it in items if it.get("title") in titles) < max(1, n_courses - 1):
+                raise ValueError("목록에 없는 장소를 추천함")
+            return items
+        except Exception as e:
+            last_err = e
+            _log_err("ai_course:" + model, e)
+    raise last_err or RuntimeError("사용 가능한 AI 모델이 없습니다.")
+
+
+def _call_openrouter(model: str, prompt: str, timeout: float) -> list[dict]:
     resp = requests.post(
         "https://openrouter.ai/api/v1/chat/completions",
         headers={
@@ -688,21 +717,23 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
             "Content-Type": "application/json",
         },
         json={
-            "model": OPENROUTER_MODEL,
+            "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.7,
-            "max_tokens": 800,
+            # 무료 모델은 추론에 토큰을 쓰다 JSON이 잘리는 일이 있어 여유를 준다(비용 없음).
+            "max_tokens": 1500 if model.endswith(":free") else 800,
         },
-        timeout=60,
+        timeout=timeout,
     )
     resp.raise_for_status()
-    result = resp.json()
-    content = result["choices"][0]["message"]["content"].strip()
-    if content.startswith("```"):
-        start = content.index("[")
-        end   = content.rindex("]") + 1
-        content = content[start:end]
-    return json.loads(content)
+    content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+    start, end = content.find("["), content.rfind("]")
+    if start < 0 or end < start:
+        raise ValueError("JSON 배열 응답이 아님")
+    items = json.loads(content[start:end + 1])
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("예상과 다른 JSON 구조")
+    return items
 
 
 def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
