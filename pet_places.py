@@ -134,6 +134,27 @@ def classify_accompany_scope(acmpy_type_cd: str) -> str:
     return "정보없음"
 
 
+# 관광열차·유람선처럼 "타고 이동하는 상품"은 공공데이터상 관광지로 분류되지만,
+# 반려견과 걸어서 들르는 코스에 넣으면 어색하다(예: 서해금빛열차 contentid 1987566).
+# 케이블카·모노레일·레일바이크는 정해진 장소에 가서 머무는 관광시설이므로 남긴다.
+_COURSE_UNFIT_TITLE = re.compile(r'열차|트레인|유람선|크루즈|돛배|여객선|선박|선착장|나루터')
+_COURSE_UNFIT_LCLS = {"EX070100"}  # 수상 탈것·선착장 분류
+_COURSE_UNFIT_TYPES = {12, 28}     # 관광지·레포츠에만 적용 (터미널점 같은 상점 이름 오탐 방지)
+
+
+def is_course_unfit(place: dict) -> bool:
+    """코스 추천 후보에서 빼야 할 '탈것' 장소인지 판단한다.
+
+    지도와 전체 목록에서는 빼지 않는다 — 공공데이터 조회 결과 자체를 숨기지 않고,
+    코스로 묶어 안내할 때만 제외한다.
+    """
+    if place.get("lcls3") in _COURSE_UNFIT_LCLS:
+        return True
+    if place.get("contenttypeid") not in _COURSE_UNFIT_TYPES:
+        return False
+    return bool(_COURSE_UNFIT_TITLE.search(place.get("title") or ""))
+
+
 def reclassify_category(title: str, content_type_name: str) -> str:
     if _DOG_CAFE_PAT.search(title or ""):
         return "애견카페"
@@ -184,6 +205,7 @@ def fetch_places(service_key: str, regn_cd: str | None, signgu_cd: str | None,
                 "addr1": it.get("addr1") or "정보없음",
                 "mapx": float(it["mapx"]) if it.get("mapx") else None,
                 "mapy": float(it["mapy"]) if it.get("mapy") else None,
+                "lcls3": it.get("lclsSystm3"),
                 "lDongRegnCd": it.get("lDongRegnCd"),
                 "lDongSignguCd": it.get("lDongSignguCd"),
             })
@@ -226,6 +248,7 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
                 "addr1": it.get("addr1") or "정보없음",
                 "mapx": float(it["mapx"]) if it.get("mapx") else None,
                 "mapy": float(it["mapy"]) if it.get("mapy") else None,
+                "lcls3": it.get("lclsSystm3"),
                 "lDongRegnCd": it.get("lDongRegnCd"),
                 "lDongSignguCd": it.get("lDongSignguCd"),
                 "dist": float(it["dist"]) if it.get("dist") else None,

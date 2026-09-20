@@ -964,6 +964,10 @@ if sel_accompany:
 if sel_keyword.strip():
     df = [p for p in df if sel_keyword.strip() in p["title"]]
 
+# 코스 추천 후보: 관광열차·유람선처럼 타고 이동하는 상품은 뺀다.
+# 지도와 전체 목록(df)에는 그대로 두고, 코스로 묶어 안내할 때만 제외한다.
+course_df = [p for p in df if not pp.is_course_unfit(p)]
+
 display_name = dog_name.strip() if dog_name.strip() else "반려견"
 filters_active = bool(sel_cats) or bool(sel_keyword.strip())
 
@@ -971,6 +975,12 @@ filters_active = bool(sel_cats) or bool(sel_keyword.strip())
 if do_course:
     if len(df) == 0:
         st.sidebar.warning("조건에 맞는 장소가 없습니다.")
+    elif len(course_df) == 0:
+        st.sidebar.warning(
+            "코스로 안내할 만한 장소가 없습니다. "
+            "관광열차·유람선처럼 타고 이동하는 상품은 코스 추천에서 제외하고 있어요. "
+            "(지도와 전체 장소 목록에서는 그대로 보실 수 있어요.)"
+        )
     elif use_ai:
         with st.spinner(f"🤖 댕댕맵이 {display_name}를 위한 코스를 추천 중... 잠시만 기다려 주세요!"):
             _weather_ctx = ""
@@ -988,11 +998,11 @@ if do_course:
                         _weather_ctx += " → 그늘·실내 장소 우선 권장"
             _ai_failed = False
             try:
-                ai_items = ai_recommend_course(display_name, dog_size, df, _weather_ctx)
+                ai_items = ai_recommend_course(display_name, dog_size, course_df, _weather_ctx)
                 course   = enrich_ai_course(ai_items, df)
             except Exception as e:
                 _ai_failed = True
-                course = recommend_course(df)
+                course = recommend_course(course_df)
                 st.sidebar.warning(f"AI 추천이 일시적으로 응답하지 않아 규칙 기반 추천으로 대신 안내할게요. ({e})")
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
@@ -1003,7 +1013,7 @@ if do_course:
         st.session_state.course_name       = display_name
         st.session_state.course_is_ai      = not _ai_failed
     else:
-        course = recommend_course(df)
+        course = recommend_course(course_df)
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
             {"title": p["title"], "mapx": p["mapx"], "mapy": p["mapy"]}
@@ -1061,7 +1071,7 @@ filter_map_picks = []
 if not KAKAO_JS_KEY:
     st.warning("⚠️ .env 파일에 KAKAO_JS_KEY를 추가해주세요.")
 else:
-    filter_map_picks = build_filter_map_picks(df) if filters_active else []
+    filter_map_picks = build_filter_map_picks(course_df) if filters_active else []
     map_focus_places = (
         st.session_state.course_map_places
         if st.session_state.course_map_places
