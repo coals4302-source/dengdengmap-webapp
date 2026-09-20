@@ -37,6 +37,12 @@ _DEFAULT_AI_MODELS = [
 ]
 _user_models = [m.strip() for m in str(_get_secret("OPENROUTER_MODEL", "")).split(",") if m.strip()]
 OPENROUTER_MODELS = _user_models + [m for m in _DEFAULT_AI_MODELS if m not in _user_models]
+GEMINI_API_KEY = _get_secret("GEMINI_API_KEY")
+GEMINI_MODELS = [
+    m.strip() for m in str(_get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite,gemini-3.1-flash-lite")).split(",")
+    if m.strip()
+]
+AI_AVAILABLE = bool(GEMINI_API_KEY or OPENROUTER_API_KEY)
 AI_TIME_BUDGET_SEC = 70   # 이 시간 안에 성공 못 하면 규칙 기반 추천으로 전환
 SUPABASE_URL      = _get_secret("SUPABASE_URL")
 SUPABASE_ANON_KEY = _get_secret("SUPABASE_ANON_KEY")
@@ -690,23 +696,63 @@ def ai_recommend_course(dog_name: str, dog_size: str, places: list[dict],
         f"반드시 아래 JSON 배열 형식으로만 응답하세요 (JSON 외 텍스트 없음, 항목 수 정확히 {n_courses}개):\n"
         f'[\n{example_items}\n]'
     )
-    # 무료 모델은 자주 거절(429)하거나 빈/깨진 응답을 주므로, 순서대로 시도해 성공하는 첫 결과를 쓴다.
+    # 무료 모델은 거절(429)하거나 빈/깨진 응답을 주는 일이 있어, 순서대로 시도해 성공하는 첫 결과를 쓴다.
     titles = {p["title"] for p in sample}
     started = time.monotonic()
     last_err: Exception | None = None
-    for model in OPENROUTER_MODELS:
+    for provider, model in _ai_attempts():
         remaining = AI_TIME_BUDGET_SEC - (time.monotonic() - started)
         if remaining < 5:
             break
         try:
-            items = _call_openrouter(model, prompt, timeout=min(30, remaining))
+            call = _call_gemini if provider == "gemini" else _call_openrouter
+            items = call(model, prompt, timeout=min(30, remaining))
             if sum(1 for it in items if it.get("title") in titles) < max(1, n_courses - 1):
                 raise ValueError("목록에 없는 장소를 추천함")
             return items
         except Exception as e:
             last_err = e
-            _log_err("ai_course:" + model, e)
+            _log_err(f"ai_course:{provider}:{model}", e)
     raise last_err or RuntimeError("사용 가능한 AI 모델이 없습니다.")
+
+
+def _ai_attempts() -> list[tuple[str, str]]:
+    """시도 순서: Gemini(빠르고 안정적) → OpenRouter 무료 모델. 키가 있는 공급자만 쓴다."""
+    attempts: list[tuple[str, str]] = []
+    if GEMINI_API_KEY:
+        attempts += [("gemini", m) for m in GEMINI_MODELS]
+    if OPENROUTER_API_KEY:
+        attempts += [("openrouter", m) for m in OPENROUTER_MODELS]
+    return attempts
+
+
+def _parse_items(content: str) -> list[dict]:
+    content = (content or "").strip()
+    start, end = content.find("["), content.rfind("]")
+    if start < 0 or end < start:
+        raise ValueError("JSON 배열 응답이 아님")
+    items = json.loads(content[start:end + 1])
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise ValueError("예상과 다른 JSON 구조")
+    return items
+
+
+def _call_gemini(model: str, prompt: str, timeout: float) -> list[dict]:
+    resp = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.7, "maxOutputTokens": 1500,
+                "responseMimeType": "application/json",
+            },
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    parts = resp.json()["candidates"][0]["content"]["parts"]
+    return _parse_items("".join(p.get("text", "") for p in parts))
 
 
 def _call_openrouter(model: str, prompt: str, timeout: float) -> list[dict]:
@@ -726,14 +772,7 @@ def _call_openrouter(model: str, prompt: str, timeout: float) -> list[dict]:
         timeout=timeout,
     )
     resp.raise_for_status()
-    content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
-    start, end = content.find("["), content.rfind("]")
-    if start < 0 or end < start:
-        raise ValueError("JSON 배열 응답이 아님")
-    items = json.loads(content[start:end + 1])
-    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
-        raise ValueError("예상과 다른 JSON 구조")
-    return items
+    return _parse_items(resp.json()["choices"][0]["message"].get("content"))
 
 
 def enrich_ai_course(ai_items: list[dict], places: list[dict]) -> list[dict]:
@@ -947,8 +986,8 @@ with st.sidebar:
 
     st.divider()
     use_ai    = st.toggle("🤖 AI 코스 추천 사용",
-                          value=bool(OPENROUTER_API_KEY), disabled=not bool(OPENROUTER_API_KEY),
-                          help="OPENROUTER_API_KEY가 없으면 규칙 기반으로 추천됩니다.")
+                          value=AI_AVAILABLE, disabled=not AI_AVAILABLE,
+                          help="AI 키가 설정되지 않으면 규칙 기반으로 추천됩니다.")
     do_course = st.button("✨ 코스 추천", type="primary", width="stretch")
 
 # ── 데이터 조회 (실시간 OpenAPI) ──────────────────────────────────
