@@ -32,6 +32,15 @@ OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5
 SUPABASE_URL      = _get_secret("SUPABASE_URL")
 SUPABASE_ANON_KEY = _get_secret("SUPABASE_ANON_KEY")
 
+
+_SECRET_IN_URL = re.compile(r"(servicekey|apikey|key)=[^&\s]+", re.IGNORECASE)
+
+
+def _log_err(where: str, err) -> None:
+    """오류 원문은 화면에 노출하지 않고 서버 로그에만 남긴다 (요청 URL의 인증키는 가린다)."""
+    masked = _SECRET_IN_URL.sub(r"\1=***", str(err))
+    print("[" + where + "] " + masked, flush=True)
+
 st.set_page_config(page_title="🐾 댕댕맵", page_icon="🐾", layout="wide")
 
 # ── 파스텔 테마 CSS ────────────────────────────────────────────────
@@ -161,18 +170,17 @@ def get_weather(nx: int, ny: int) -> dict | None:
         result_code = body.get("header", {}).get("resultCode", "00")
         if result_code != "00":
             result_msg = body.get("header", {}).get("resultMsg", "알 수 없는 오류")
-            st.session_state["_wx_error"] = f"기상청 API 오류 [{result_code}]: {result_msg}"
+            _log_err("weather", f"[{result_code}] {result_msg}")
             return None
         items = body["body"]["items"]["item"]
     except Exception as e:
-        st.session_state["_wx_error"] = str(e)
+        _log_err("weather", e)
         return None
     result = {}
     for item in items:
         cat, val = item["category"], item["fcstValue"]
         if cat not in result:
             result[cat] = val
-    st.session_state.pop("_wx_error", None)
     return result
 
 def get_walk_suitability(weather: dict) -> tuple[str, str]:
@@ -767,7 +775,8 @@ if not DATA_API_KEY:
 try:
     _regions_preload = pp.get_regions(DATA_API_KEY)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    _log_err("regions", e)
+    st.error("⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.")
     if st.button("🔄 다시 시도"):
         st.cache_data.clear()
         st.rerun()
@@ -901,10 +910,7 @@ with st.sidebar:
               </div>
             </div>""", unsafe_allow_html=True)
         else:
-            _wx_err = st.session_state.get("_wx_error", "")
-            st.caption(f"날씨 정보를 불러올 수 없습니다.")
-            if _wx_err:
-                st.caption(f"⚠️ {_wx_err}")
+            st.caption("날씨 정보를 잠시 불러올 수 없어요.")
     else:
         st.caption("⚠️ .env에 KMA_API_KEY를 추가해주세요.")
 
@@ -934,7 +940,8 @@ try:
             raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
+    _log_err("places", e)
+    st.error("⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.")
     if st.button("🔄 다시 시도", key="retry_fetch_places"):
         st.cache_data.clear()
         st.rerun()
@@ -1003,7 +1010,8 @@ if do_course:
             except Exception as e:
                 _ai_failed = True
                 course = recommend_course(course_df)
-                st.sidebar.warning(f"AI 추천이 일시적으로 응답하지 않아 규칙 기반 추천으로 대신 안내할게요. ({e})")
+                _log_err("ai_course", e)
+                st.sidebar.info("🤖 AI 추천이 지금은 혼잡해서, 규칙 기반 추천으로 대신 안내해 드려요.")
         st.session_state.course_cards      = course
         st.session_state.course_map_places = [
             {"title": p["title"], "mapx": p["mapx"], "mapy": p["mapy"]}
