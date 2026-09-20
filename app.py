@@ -1041,7 +1041,7 @@ st.markdown("""
     🐾 댕댕맵
   </div>
   <div style="color:#C06080;font-size:0.9rem;margin-top:6px;font-weight:600;letter-spacing:0.3px">
-    전국 반려견 동반 관광 맞춤 추천 플랫폼 &nbsp;✦&nbsp; 2026 관광데이터 활용 공모전 출품작
+    전국 반려견 동반 관광 맞춤 추천 플랫폼
   </div>
   <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
               border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
