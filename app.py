@@ -26,7 +26,7 @@ def _get_secret(key: str, default: str = "") -> str:
 
 KAKAO_JS_KEY      = _get_secret("KAKAO_JS_KEY")
 KMA_API_KEY       = _get_secret("KMA_API_KEY")
-DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 한국관광공사 OpenAPI(KorPetTourService2) 인증키
+DATA_API_KEY      = _get_secret("DATA_API_KEY")  # 반려동물 동반여행 OpenAPI(KorPetTourService2) 인증키
 OPENROUTER_API_KEY = _get_secret("OPENROUTER_API_KEY")
 OPENROUTER_MODEL   = _get_secret("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5")
 SUPABASE_URL      = _get_secret("SUPABASE_URL")
@@ -761,13 +761,13 @@ for _k, _v in [("course_cards", []), ("course_ai_text", ""),
         st.session_state[_k] = _v
 
 if not DATA_API_KEY:
-    st.error("⚠️ .env 파일에 DATA_API_KEY(한국관광공사 OpenAPI 인증키)를 추가해주세요.")
+    st.error("⚠️ .env 파일에 DATA_API_KEY(관광 OpenAPI 인증키)를 추가해주세요.")
     st.stop()
 
 try:
     _regions_preload = pp.get_regions(DATA_API_KEY)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
+    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 새로고침해 주세요.\n\n({e})")
     if st.button("🔄 다시 시도"):
         st.cache_data.clear()
         st.rerun()
@@ -924,7 +924,7 @@ content_type_ids = tuple(c for c in content_type_ids if c)
 nearby_mode = st.session_state.nearby_active and st.session_state.nearby_x is not None
 
 try:
-    with st.spinner("🐾 한국관광공사 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
+    with st.spinner("🐾 공공 관광 OpenAPI에서 실시간으로 장소를 불러오는 중..."):
         if nearby_mode:
             raw_places = pp.fetch_nearby(
                 DATA_API_KEY, st.session_state.nearby_x, st.session_state.nearby_y,
@@ -934,7 +934,7 @@ try:
             raw_places = pp.fetch_places(DATA_API_KEY, sel_region_code, sel_signgu_code, content_type_ids)
         places = pp.enrich_with_details(DATA_API_KEY, raw_places)
 except api.KtoApiError as e:
-    st.error(f"⚠️ 한국관광공사 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
+    st.error(f"⚠️ 관광 OpenAPI 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.\n\n({e})")
     if st.button("🔄 다시 시도", key="retry_fetch_places"):
         st.cache_data.clear()
         st.rerun()
@@ -1037,7 +1037,7 @@ st.markdown("""
   </div>
   <div style="display:inline-block;margin-top:12px;background:#F0FFF8;border:1.5px solid #A8D5BA;
               border-radius:99px;padding:5px 16px;font-size:0.78rem;font-weight:700;color:#2F7D5A">
-    🏛️ 한국관광공사 공식 데이터 실시간 연동
+    🏛️ 공공 관광 OpenAPI 실시간 연동
   </div>
 </div>""", unsafe_allow_html=True)
 
@@ -1203,7 +1203,7 @@ if recommendation_cards:
     )
 
 # ── 전체 장소 목록 ──────────────────────────────────────────────────
-with st.expander("📋 전체 장소 목록 보기 (한국관광공사 OpenAPI 실시간 조회 결과)"):
+with st.expander("📋 전체 장소 목록 보기 (공공 관광 OpenAPI 실시간 조회 결과)"):
     if len(df) > 0:
         import pandas as pd
         show_df = pd.DataFrame(df)[["title", "province", "gu_name", "content_type_name",
