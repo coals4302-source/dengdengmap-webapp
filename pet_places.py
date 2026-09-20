@@ -262,35 +262,36 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
     return places[:max_rows]
 
 
+# 아래 세 함수는 API 오류(호출 한도 초과·일시 장애)를 예외로 그대로 올린다.
+# st.cache_data는 예외가 난 결과를 저장하지 않으므로, 실패가 1시간 동안 "정보없음"으로
+# 굳어지지 않고 다음 조회 때 다시 시도된다. (정상 응답인데 데이터가 없는 경우의 None만 캐시)
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_pet_detail(service_key: str, content_id: str) -> dict | None:
-    try:
-        return api.detail_pet_tour(service_key, content_id)
-    except api.KtoApiError:
-        return None
+    return api.detail_pet_tour(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_common_detail(service_key: str, content_id: str) -> dict | None:
-    try:
-        return api.detail_common(service_key, content_id)
-    except api.KtoApiError:
-        return None
+    return api.detail_common(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_intro_detail(service_key: str, content_id: str, content_type_id: int) -> dict | None:
+    return api.detail_intro(service_key, content_id, content_type_id)
+
+
+def _safe(fn, *args) -> dict:
     try:
-        return api.detail_intro(service_key, content_id, content_type_id)
+        return fn(*args) or {}
     except api.KtoApiError:
-        return None
+        return {}
 
 
 def _enrich_one(service_key: str, p: dict) -> dict:
     cid = p["contentid"]
-    pet = _cached_pet_detail(service_key, cid) or {}
-    common = _cached_common_detail(service_key, cid) or {}
-    intro = _cached_intro_detail(service_key, cid, p["contenttypeid"]) or {}
+    pet = _safe(_cached_pet_detail, service_key, cid)
+    common = _safe(_cached_common_detail, service_key, cid)
+    intro = _safe(_cached_intro_detail, service_key, cid, p["contenttypeid"])
     fmap = _INTRO_FIELD_MAP.get(p["contenttypeid"], {})
     opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
 
