@@ -20,6 +20,15 @@ class KtoApiError(Exception):
     pass
 
 
+class KtoQuotaError(KtoApiError):
+    """공공데이터 일일 요청 한도를 모두 사용한 경우.
+
+    한도는 오퍼레이션별로 따로 적용되고 자정에 초기화된다. 일시적 통신 오류와
+    달리 재시도해도 그날은 풀리지 않으므로, 화면에 다른 안내를 보여주기 위해
+    별도 예외로 구분한다.
+    """
+
+
 def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> dict:
     if not service_key:
         raise KtoApiError("장소 조회용 인증키(DATA_API_KEY)가 설정되지 않았습니다.")
@@ -34,6 +43,8 @@ def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> d
         resp = requests.get(f"{BASE_URL}/{operation}", params=req_params, timeout=timeout)
         resp.raise_for_status()
     except requests.exceptions.RequestException as e:
+        if getattr(e.response, "status_code", None) == 429 or "LIMITED_NUMBER_OF_SERVICE_REQUESTS" in getattr(e.response, "text", ""):
+            raise KtoQuotaError(f"[{operation}] 오늘 조회 한도를 모두 사용했습니다.") from e
         raise KtoApiError(f"[{operation}] 장소 정보 서버 연결에 실패했습니다: {e}") from e
     try:
         data = resp.json()

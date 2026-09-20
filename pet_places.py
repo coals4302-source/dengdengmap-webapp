@@ -264,33 +264,40 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_pet_detail(service_key: str, content_id: str) -> dict | None:
-    try:
-        return api.detail_pet_tour(service_key, content_id)
-    except api.KtoApiError:
-        return None
+    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
+    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
+    # 그대로 올리고, 호출한 쪽에서 처리한다.
+    return api.detail_pet_tour(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_common_detail(service_key: str, content_id: str) -> dict | None:
-    try:
-        return api.detail_common(service_key, content_id)
-    except api.KtoApiError:
-        return None
+    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
+    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
+    # 그대로 올리고, 호출한 쪽에서 처리한다.
+    return api.detail_common(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_intro_detail(service_key: str, content_id: str, content_type_id: int) -> dict | None:
-    try:
-        return api.detail_intro(service_key, content_id, content_type_id)
-    except api.KtoApiError:
-        return None
+    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
+    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
+    # 그대로 올리고, 호출한 쪽에서 처리한다.
+    return api.detail_intro(service_key, content_id, content_type_id)
 
 
 def _enrich_one(service_key: str, p: dict) -> dict:
     cid = p["contentid"]
-    pet = _cached_pet_detail(service_key, cid) or {}
-    common = _cached_common_detail(service_key, cid) or {}
-    intro = _cached_intro_detail(service_key, cid, p["contenttypeid"]) or {}
+    detail_error = ""
+    pet = common = intro = {}
+    try:
+        pet = _cached_pet_detail(service_key, cid) or {}
+        common = _cached_common_detail(service_key, cid) or {}
+        intro = _cached_intro_detail(service_key, cid, p["contenttypeid"]) or {}
+    except api.KtoQuotaError:
+        detail_error = "quota"
+    except api.KtoApiError:
+        detail_error = "error"
     fmap = _INTRO_FIELD_MAP.get(p["contenttypeid"], {})
     opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
 
@@ -308,6 +315,7 @@ def _enrich_one(service_key: str, p: dict) -> dict:
         "homepage": _strip_homepage_html(common.get("homepage")),
         "overview": common.get("overview") or "",
         "opertime": opertime,
+        "detail_error": detail_error,
     }
 
 
@@ -322,6 +330,19 @@ def enrich_with_details(service_key: str, places: list[dict], max_workers: int =
         return []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         return list(ex.map(lambda p: _enrich_one(service_key, p), places))
+
+
+def detail_failure(places: list[dict]) -> tuple[str, int]:
+    """동반조건 상세 조회에 실패한 장소 수와 그 사유를 돌려준다.
+
+    실패해도 화면에는 '정보없음'으로만 보여서, 데이터가 원래 없는 것인지
+    조회가 막힌 것인지 구분되지 않는다. 안내 문구를 띄우기 위해 집계한다.
+    """
+    failed = [p for p in places if p.get("detail_error")]
+    if not failed:
+        return "", 0
+    reason = "quota" if any(p["detail_error"] == "quota" for p in failed) else "error"
+    return reason, len(failed)
 
 
 def _strip_homepage_html(raw: str | None) -> str:

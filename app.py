@@ -1017,6 +1017,21 @@ except api.KtoApiError as e:
         st.rerun()
     places = []
 
+# 동반조건 조회가 막히면 화면에는 '정보없음'으로만 보여서, 데이터가 원래 없는 것인지
+# 조회가 실패한 것인지 구분되지 않는다. 실패한 장소가 있으면 이유를 알려준다.
+_detail_reason, _detail_failed = pp.detail_failure(places)
+if _detail_failed:
+    if _detail_reason == "quota":
+        st.warning(
+            f"⚠️ 오늘 조회 한도를 모두 사용해서 {_detail_failed}곳의 견종 크기·동반형태를 불러오지 못했습니다. "
+            "자정 이후 다시 확인해 주세요. (장소 목록과 지도는 정상입니다)"
+        )
+    else:
+        st.warning(
+            f"⚠️ {_detail_failed}곳의 견종 크기·동반형태를 일시적으로 불러오지 못했습니다. "
+            "잠시 후 새로고침하면 다시 표시됩니다."
+        )
+
 _region_name_by_code = {r["code"]: r["name"] for r in regions}
 _signgu_cache: dict[str, dict] = {}
 for p in places:
