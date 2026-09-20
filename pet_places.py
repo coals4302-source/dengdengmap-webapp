@@ -301,7 +301,14 @@ def enrich_with_details(service_key: str, places: list[dict], max_workers: int =
 
 
 def _strip_homepage_html(raw: str | None) -> str:
+    """공공데이터의 homepage 값에서 실제 주소 하나만 뽑아낸다.
+
+    이 필드는 <a href="..."> 형태로 오고, href 안에 주소가 줄바꿈으로 여러 개
+    들어있는 경우도 있다(예: 선음재 contentid 3102210). 주소를 그대로 쓰면
+    카드 HTML이 깨지므로, 첫 번째 http(s) 주소만 사용한다."""
     if not raw:
         return "정보없음"
     m = re.search(r'href="([^"]+)"', raw)
-    return m.group(1) if m else raw
+    candidate = m.group(1) if m else raw
+    url = re.search(r"""https?://[^\s"'<>]+""", candidate)
+    return url.group(0) if url else "정보없음"

@@ -1072,6 +1072,15 @@ else:
         height=550,
     )
 
+def card_text(value) -> str:
+    """카드 HTML에 넣을 공공데이터 문자열을 안전하게 정리한다.
+
+    공공데이터에는 줄바꿈이나 따옴표가 섞여 들어오는 값이 있고(예: 홈페이지 주소
+    두 개가 줄바꿈으로 이어진 경우), 그대로 넣으면 카드 HTML이 깨져 태그가
+    그대로 노출된다."""
+    return html.escape(" ".join(str(value or "").split()))
+
+
 # ── 코스 추천 결과 ─────────────────────────────────────────────────
 recommendation_cards = st.session_state.course_cards or filter_map_picks
 if recommendation_cards:
@@ -1100,13 +1109,15 @@ if recommendation_cards:
                 cols = st.columns(_per_row)
         col = cols[i % _per_row]
         cs = CARD_STYLES[i % len(CARD_STYLES)]
-        reason_text  = p.get("reason") or (p["info"] if p["info"] != "정보없음" else "")
+        reason_text  = card_text(p.get("reason") or (p["info"] if p["info"] != "정보없음" else ""))
+        title_text   = card_text(p["title"])
+        addr_text    = card_text(p["addr"])
         info_line    = (f'<div style="font-size:0.72rem;color:#666;margin-top:6px;line-height:1.5;'
                         f'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden" '
-                        f'title="{html.escape(reason_text)}">'
+                        f'title="{reason_text}">'
                         f'{reason_text}</div>') if reason_text else ""
         time_badge   = (f'<span style="background:#E8D5F5;color:#7B4F8A;padding:2px 8px;'
-                        f'border-radius:10px;font-size:0.7rem;margin-left:4px">{p["time"]}</span>') \
+                        f'border-radius:10px;font-size:0.7rem;margin-left:4px">{card_text(p["time"])}</span>') \
                        if p.get("time") else ""
         map_link     = (
             f'https://map.kakao.com/link/map/{urllib.parse.quote(p["title"])},{p["mapy"]},{p["mapx"]}'
@@ -1117,11 +1128,11 @@ if recommendation_cards:
                     f'style="{_ls}color:#8B5CF6;border:1px solid #C4B5FD">🗺️ 카카오맵</a>') \
                    if map_link else ""
         homepage = p.get("homepage", "정보없음")
-        home_btn = (f'<a href="{homepage}" target="_blank" '
+        home_btn = (f'<a href="{card_text(homepage)}" target="_blank" '
                     f'style="{_ls}color:#059669;border:1px solid #A7F3D0">🔗 홈페이지</a>') \
                    if homepage and homepage not in ("정보없음", "nan") else ""
         tel = p.get("tel", "정보없음")
-        tel_btn  = (f'<a href="tel:{tel.replace(" ", "")}" '
+        tel_btn  = (f'<a href="tel:{card_text(tel).replace(" ", "")}" '
                     f'style="{_ls}color:#DC2626;border:1px solid #FCA5A5">📞 전화문의</a>') \
                    if tel and tel not in ("정보없음", "nan") else ""
         links_row = (f'<div style="margin-top:auto;padding-top:8px;display:flex;gap:6px;flex-wrap:wrap">'
@@ -1143,7 +1154,7 @@ if recommendation_cards:
             '<details style="margin-top:7px;font-size:0.72rem;color:#555">'
             '<summary style="cursor:pointer;font-weight:700;color:#7B4F8A">🎒 방문 전 준비물 확인</summary>'
             '<ul style="margin:4px 0 0 0;padding-left:16px;line-height:1.5">'
-            + "".join(f"<li>{item}</li>" for item in checklist_items) +
+            + "".join(f"<li>{card_text(item)}</li>" for item in checklist_items) +
             '</ul></details>'
         ) if checklist_items else ""
         with col:
@@ -1151,16 +1162,16 @@ if recommendation_cards:
             <div class="dd-card" style="background:{cs['bg']};border:2px solid {cs['border']};
                         border-radius:18px;padding:16px;min-height:158px">
               <div style="font-size:1.6rem;margin-bottom:6px">{cs['num']}</div>
-              <div class="dd-clamp" style="font-weight:800;font-size:0.92rem;color:#333;margin-bottom:4px;line-height:1.3;-webkit-line-clamp:2">
-                {p['title']}
+              <div class="dd-clamp" title="{title_text}" style="font-weight:800;font-size:0.92rem;color:#333;margin-bottom:4px;line-height:1.3;-webkit-line-clamp:2">
+                {title_text}
               </div>
-              <div class="dd-clamp" title="{html.escape(p['addr'])}" style="font-size:0.74rem;color:#888;margin-bottom:9px;line-height:1.4;-webkit-line-clamp:2">
-                📍 {p['addr']}
+              <div class="dd-clamp" title="{addr_text}" style="font-size:0.74rem;color:#888;margin-bottom:9px;line-height:1.4;-webkit-line-clamp:2">
+                📍 {addr_text}
               </div>
               <div><span style="background:{cs['border']};color:white;padding:2px 9px;
-                           border-radius:10px;font-size:0.7rem;font-weight:700">{p['cat']}</span>
+                           border-radius:10px;font-size:0.7rem;font-weight:700">{card_text(p['cat'])}</span>
               <span style="background:#EEE;color:#666;padding:2px 8px;
-                           border-radius:10px;font-size:0.7rem;margin-left:4px">{p['size']}</span>
+                           border-radius:10px;font-size:0.7rem;margin-left:4px">{card_text(p['size'])}</span>
               {time_badge}</div>
               {info_line}
               {law_badge}
