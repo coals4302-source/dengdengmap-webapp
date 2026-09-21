@@ -280,18 +280,28 @@ def _cached_intro_detail(service_key: str, content_id: str, content_type_id: int
     return api.detail_intro(service_key, content_id, content_type_id)
 
 
-def _safe(fn, *args) -> dict:
+def _safe(fn, *args) -> tuple[dict, str]:
+    """상세 조회 한 건을 실행하고 (결과, 실패사유)를 돌려준다.
+
+    세 종류의 상세 조회를 서로 독립적으로 처리하기 위해 호출마다 감싼다.
+    하나가 막혀도 나머지는 그대로 시도된다. 실패사유는 화면 안내 문구를
+    한도 초과("quota")와 일시적 오류("error")로 나누는 데 쓴다.
+    """
     try:
-        return fn(*args) or {}
+        return (fn(*args) or {}), ""
+    except api.KtoQuotaError:
+        return {}, "quota"
     except api.KtoApiError:
-        return {}
+        return {}, "error"
 
 
 def _enrich_one(service_key: str, p: dict) -> dict:
     cid = p["contentid"]
-    pet = _safe(_cached_pet_detail, service_key, cid)
-    common = _safe(_cached_common_detail, service_key, cid)
-    intro = _safe(_cached_intro_detail, service_key, cid, p["contenttypeid"])
+    pet, pet_err = _safe(_cached_pet_detail, service_key, cid)
+    common, common_err = _safe(_cached_common_detail, service_key, cid)
+    intro, intro_err = _safe(_cached_intro_detail, service_key, cid, p["contenttypeid"])
+    errs = [e for e in (pet_err, common_err, intro_err) if e]
+    detail_error = "quota" if "quota" in errs else (errs[0] if errs else "")
     fmap = _INTRO_FIELD_MAP.get(p["contenttypeid"], {})
     opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
 
@@ -309,6 +319,7 @@ def _enrich_one(service_key: str, p: dict) -> dict:
         "homepage": _strip_homepage_html(common.get("homepage")),
         "overview": common.get("overview") or "",
         "opertime": opertime,
+        "detail_error": detail_error,
     }
 
 
@@ -323,6 +334,19 @@ def enrich_with_details(service_key: str, places: list[dict], max_workers: int =
         return []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
         return list(ex.map(lambda p: _enrich_one(service_key, p), places))
+
+
+def detail_failure(places: list[dict]) -> tuple[str, int]:
+    """동반조건 상세 조회에 실패한 장소 수와 그 사유를 돌려준다.
+
+    실패해도 화면에는 '정보없음'으로만 보여서, 데이터가 원래 없는 것인지
+    조회가 막힌 것인지 구분되지 않는다. 안내 문구를 띄우기 위해 집계한다.
+    """
+    failed = [p for p in places if p.get("detail_error")]
+    if not failed:
+        return "", 0
+    reason = "quota" if any(p["detail_error"] == "quota" for p in failed) else "error"
+    return reason, len(failed)
 
 
 def _strip_homepage_html(raw: str | None) -> str:

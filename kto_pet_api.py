@@ -33,7 +33,12 @@ class KtoApiError(Exception):
 
 
 class KtoQuotaError(KtoApiError):
-    """일일 호출 한도 초과. 잠시 뒤 다시 시도하면 되는 일시적 오류로 취급한다."""
+    """공공데이터 일일 요청 한도를 모두 사용한 경우.
+
+    한도는 오퍼레이션별로 따로 적용되고 자정에 초기화된다. 일시적 통신 오류와
+    달리 재시도해도 그날은 풀리지 않으므로, 화면에 다른 안내를 보여주기 위해
+    별도 예외로 구분한다.
+    """
 
 
 def _block_quota(operation: str) -> None:
@@ -61,6 +66,9 @@ def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> d
     except KtoQuotaError:
         raise
     except requests.exceptions.RequestException as e:
+        if getattr(e.response, "status_code", None) == 429 or "LIMITED_NUMBER_OF_SERVICE_REQUESTS" in getattr(e.response, "text", ""):
+            _block_quota(operation)
+            raise KtoQuotaError(f"[{operation}] 오늘 조회 한도를 모두 사용했습니다.") from e
         raise KtoApiError(f"[{operation}] 장소 정보 서버 연결에 실패했습니다: {e}") from e
     try:
         data = resp.json()
