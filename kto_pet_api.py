@@ -4,10 +4,22 @@
 문서: 2026관광데이터/16. 한국관광공사_OpenAPI_활용매뉴얼(반려동물동반여행)_v4.1.docx
 """
 import os
+import time
 import requests
+from requests.adapters import HTTPAdapter
 
 BASE_URL = "https://apis.data.go.kr/B551011/KorPetTourService2"
 MOBILE_APP = "DengDengMap"
+
+# 장소마다 상세 조회를 수백 번 호출하므로, 호출마다 HTTPS 연결(DNS·TCP·TLS)을 새로 맺으면
+# 서버가 해외에 있을 때 왕복 지연이 그대로 쌓인다. 연결을 재사용하는 세션을 공유한다.
+_session = requests.Session()
+_session.mount("https://", HTTPAdapter(pool_connections=4, pool_maxsize=32))
+
+# 일일 호출 한도 초과(429) 뒤에는 같은 오퍼레이션을 잠시 호출하지 않는다.
+# 한도가 소진된 상태에서 화면을 조작할 때마다 수백 건의 실패 호출을 반복하지 않게 하기 위함이다.
+QUOTA_BLOCK_SEC = 300
+_quota_block_until: dict[str, float] = {}
 
 CONTENT_TYPES = {
     12: "관광지", 14: "문화시설", 15: "행사공연축제",
@@ -20,9 +32,19 @@ class KtoApiError(Exception):
     pass
 
 
+class KtoQuotaError(KtoApiError):
+    """일일 호출 한도 초과. 잠시 뒤 다시 시도하면 되는 일시적 오류로 취급한다."""
+
+
+def _block_quota(operation: str) -> None:
+    _quota_block_until[operation] = time.monotonic() + QUOTA_BLOCK_SEC
+
+
 def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> dict:
     if not service_key:
         raise KtoApiError("장소 조회용 인증키(DATA_API_KEY)가 설정되지 않았습니다.")
+    if time.monotonic() < _quota_block_until.get(operation, 0.0):
+        raise KtoQuotaError(f"[{operation}] 호출 한도 초과 직후라 잠시 호출을 건너뜁니다.")
     req_params = {
         "serviceKey": service_key,
         "MobileOS": "ETC",
@@ -31,8 +53,13 @@ def _get(operation: str, params: dict, service_key: str, timeout: int = 20) -> d
         **params,
     }
     try:
-        resp = requests.get(f"{BASE_URL}/{operation}", params=req_params, timeout=timeout)
+        resp = _session.get(f"{BASE_URL}/{operation}", params=req_params, timeout=timeout)
+        if resp.status_code == 429 or "LIMITED_NUMBER_OF_SERVICE_REQUESTS" in resp.text[:600]:
+            _block_quota(operation)
+            raise KtoQuotaError(f"[{operation}] 일일 호출 한도를 초과했습니다.")
         resp.raise_for_status()
+    except KtoQuotaError:
+        raise
     except requests.exceptions.RequestException as e:
         raise KtoApiError(f"[{operation}] 장소 정보 서버 연결에 실패했습니다: {e}") from e
     try:
