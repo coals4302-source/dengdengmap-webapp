@@ -262,42 +262,46 @@ def fetch_nearby(service_key: str, map_x: float, map_y: float, radius: int,
     return places[:max_rows]
 
 
+# 아래 세 함수는 API 오류(호출 한도 초과·일시 장애)를 예외로 그대로 올린다.
+# st.cache_data는 예외가 난 결과를 저장하지 않으므로, 실패가 1시간 동안 "정보없음"으로
+# 굳어지지 않고 다음 조회 때 다시 시도된다. (정상 응답인데 데이터가 없는 경우의 None만 캐시)
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_pet_detail(service_key: str, content_id: str) -> dict | None:
-    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
-    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
-    # 그대로 올리고, 호출한 쪽에서 처리한다.
     return api.detail_pet_tour(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_common_detail(service_key: str, content_id: str) -> dict | None:
-    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
-    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
-    # 그대로 올리고, 호출한 쪽에서 처리한다.
     return api.detail_common(service_key, content_id)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_intro_detail(service_key: str, content_id: str, content_type_id: int) -> dict | None:
-    # 실패를 return None으로 삼키면 st.cache_data가 그 실패를 TTL 동안 기억해,
-    # 한도가 풀린 뒤에도 계속 '정보없음'이 표시된다. 예외는 캐시되지 않으므로
-    # 그대로 올리고, 호출한 쪽에서 처리한다.
     return api.detail_intro(service_key, content_id, content_type_id)
+
+
+def _safe(fn, *args) -> tuple[dict, str]:
+    """상세 조회 한 건을 실행하고 (결과, 실패사유)를 돌려준다.
+
+    세 종류의 상세 조회를 서로 독립적으로 처리하기 위해 호출마다 감싼다.
+    하나가 막혀도 나머지는 그대로 시도된다. 실패사유는 화면 안내 문구를
+    한도 초과("quota")와 일시적 오류("error")로 나누는 데 쓴다.
+    """
+    try:
+        return (fn(*args) or {}), ""
+    except api.KtoQuotaError:
+        return {}, "quota"
+    except api.KtoApiError:
+        return {}, "error"
 
 
 def _enrich_one(service_key: str, p: dict) -> dict:
     cid = p["contentid"]
-    detail_error = ""
-    pet = common = intro = {}
-    try:
-        pet = _cached_pet_detail(service_key, cid) or {}
-        common = _cached_common_detail(service_key, cid) or {}
-        intro = _cached_intro_detail(service_key, cid, p["contenttypeid"]) or {}
-    except api.KtoQuotaError:
-        detail_error = "quota"
-    except api.KtoApiError:
-        detail_error = "error"
+    pet, pet_err = _safe(_cached_pet_detail, service_key, cid)
+    common, common_err = _safe(_cached_common_detail, service_key, cid)
+    intro, intro_err = _safe(_cached_intro_detail, service_key, cid, p["contenttypeid"])
+    errs = [e for e in (pet_err, common_err, intro_err) if e]
+    detail_error = "quota" if "quota" in errs else (errs[0] if errs else "")
     fmap = _INTRO_FIELD_MAP.get(p["contenttypeid"], {})
     opertime = intro.get(fmap.get("usetime") or "", "") or "정보없음"
 
